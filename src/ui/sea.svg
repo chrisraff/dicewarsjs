@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="-60 -65 120 130" fill="none" stroke="#a9a4ec" opacity=".32">
+  <circle r="38" stroke-width="1.4"/><circle r="34"/><circle r="30" stroke-width="4" stroke-dasharray="1 4.89"/>
+  <g id="needle"><path d="M0-52 8 0H-8Z"/><path d="M0-52 8 0H0Z" fill="#a9a4ec"/></g>
+  <g id="pair"><use href="#needle" transform="rotate(45) scale(.65)"/><use href="#needle" transform="rotate(90)"/></g>
+  <use href="#pair" transform="rotate(90)"/><use href="#pair" transform="rotate(180)"/>
+  <use href="#needle" transform="rotate(-45) scale(.65)"/>
+  <circle r="4" fill="#a9a4ec"/><path stroke-width="2" d="M-3-54v-9l6 9v-9"/>
+</svg>

@@ -1,27 +1,22 @@
 /**
  * Hex Grid Renderer
  *
- * Draws territories on a PixiJS stage using the engine's game state.
- * Each territory is a single Graphics object filled with the owner's color
- * and outlined with a thick dark border.
+ * Shares each territory's contour between the coast, land, and overlays.
+ * The board keeps the engine's cell coordinates for input and navigation.
  *
  * @module renderer/HexGridRenderer
  */
 
 import { Container, Graphics } from 'pixi.js';
 import { traceBorder, buildCellToArea } from './territoryBorder.js';
+import { territoryGeometry, boardBounds, cellAt } from './boardGeometry.js';
+import { createLandPaint, paintHint, paintSelection, paintRoutes } from './boardArt.js';
 import { THEMES } from './themes.js';
 import {
   PLAYER_COLORS,
   COLORBLIND_PLAYER_COLORS,
-  BORDER_COLOR,
-  BORDER_WIDTH,
-  HIGHLIGHT_COLOR,
-  HIGHLIGHT_FILL,
   CELL_WIDTH,
   CELL_HEIGHT,
-  HEX_VERTEX_X,
-  HEX_VERTEX_Y,
   BASE_WIDTH,
   BASE_HEIGHT,
   HUD_BAR_HEIGHT,
@@ -29,8 +24,10 @@ import {
 } from './constants.js';
 
 /**
- * Compute the scale and top-left position that centers a grid of the given cell
- * dimensions inside the fixed base canvas (BASE_WIDTH × BASE_HEIGHT).
+ * Center the grid inside the fixed base canvas. That is the whole layout where
+ * no map slot is set (the bot hubs' attract board and the game-over backdrop).
+ * Map preview, replays and live play keep it, and fitBoard additionally fits
+ * the visible land to their map slot.
  *
  * Grids that would overflow the canvas (e.g. the Large preset, 36×40 → 972px
  * wide vs. BASE_WIDTH 840) are scaled down uniformly so they never clip; grids
@@ -83,74 +80,6 @@ export function computeCellPositions(width, height) {
   return { x, y };
 }
 
-/**
- * Draw a territory border path into a Graphics object.
- *
- * Ports the rendering part of legacy `draw_areashape()` from main.js.
- *
- * @param {Graphics} gfx       - PixiJS Graphics to draw into
- * @param {{ cell: number, dir: number }[]} border - From traceBorder()
- * @param {{ x: Float64Array, y: Float64Array }} cellPos - Cell pixel positions
- * @param {number} fillColor   - Fill color (hex int)
- * @param {number} strokeColor - Stroke color (hex int)
- * @param {number} strokeWidth - Stroke width in pixels
- * @param {number} [fillAlpha=1] - Fill opacity (0-1), used for semi-transparent highlight overlays
- */
-function drawTerritoryPath(
-  gfx,
-  border,
-  cellPos,
-  fillColor,
-  strokeColor,
-  strokeWidth,
-  fillAlpha = 1
-) {
-  gfx.clear();
-  appendTerritoryPath(gfx, border, cellPos, fillColor, strokeColor, strokeWidth, fillAlpha);
-}
-
-/**
- * Append one territory outline to a Graphics **without clearing it first**, so
- * several territories can share a single Graphics object (the candidate-
- * highlight layer draws the whole hint set — attackers or reachable targets —
- * into one).
- *
- * Same parameters as `drawTerritoryPath`.
- */
-function appendTerritoryPath(
-  gfx,
-  border,
-  cellPos,
-  fillColor,
-  strokeColor,
-  strokeWidth,
-  fillAlpha = 1
-) {
-  if (border.length < 2) return;
-
-  /*
-   * Build polygon points from the border segments
-   * Each segment's vertex is at cellPos + HEX_VERTEX[dir+1] (the "end" vertex of that edge)
-   * The first segment provides the moveTo point at HEX_VERTEX[dir]
-   */
-  const first = border[0];
-  const startX = cellPos.x[first.cell] + HEX_VERTEX_X[first.dir];
-  const startY = cellPos.y[first.cell] + HEX_VERTEX_Y[first.dir];
-
-  const points = [startX, startY];
-
-  for (let i = 0; i < border.length - 1; i++) {
-    const seg = border[i];
-    const px = cellPos.x[seg.cell] + HEX_VERTEX_X[seg.dir + 1];
-    const py = cellPos.y[seg.cell] + HEX_VERTEX_Y[seg.dir + 1];
-    points.push(px, py);
-  }
-
-  gfx.poly(points, true);
-  gfx.fill({ color: fillColor, alpha: fillAlpha });
-  gfx.stroke({ width: strokeWidth, color: strokeColor, join: 'round', cap: 'round' });
-}
-
 export class HexGridRenderer {
   /**
    * @param {Container} parent - Parent container to add the map into
@@ -163,18 +92,39 @@ export class HexGridRenderer {
     /** @type {Graphics[]} Territory Graphics indexed by areaId */
     this._territoryGfx = [];
 
-    /*
-     * Board-hint layer: every territory the player can act on right now, drawn
-     * into ONE Graphics. Added FIRST of the four overlays and never re-pinned,
-     * so it is the LOWEST of them: it paints above the territories themselves
-     * (drawMap's addChildAt(gfx, 0) puts each territory below every overlay)
-     * but beneath the keyboard focus ring, the dice, and the from/to selection.
-     * A hint is an offer; the committed selection has to stay dominant.
-     */
+    this._landPaint = createLandPaint();
+    this._coast = new Graphics();
+    this._coast.y = 6;
+    this.container.addChild(this._coast);
+    // Keep the land batch independent so a moving stack, hint, or screen
+    // shake never needs to upload all the territory vertices again.
+    this._land = new Container({ isRenderGroup: true });
+    this.container.addChild(this._land);
+    this._reinforcements = new Graphics();
+    this.container.addChild(this._reinforcements);
+    this._cancelReinforcements = null;
+    /** @type {ReturnType<typeof territoryGeometry>[]} Cached contours and stack positions by area. */
+    this._geometry = [];
+    this.centers = [];
+    this.bounds = null;
+    this._theme = THEMES.dark;
+    this._scaleX = 1;
+    this._scaleY = 1;
+    this._pieceSizes = [];
+    this._preview = null;
+    this._group = null;
+    this._showConnections = true;
+
+    // Hints are below keyboard focus, selection, links, and dice.
     /** @type {Graphics} Board-hint overlay for attack candidates */
     this._highlightCandidates = new Graphics();
     this._highlightCandidates.visible = false;
     this.container.addChild(this._highlightCandidates);
+
+    /** @type {Graphics} Focus highlight for keyboard navigation */
+    this._highlightFocus = new Graphics();
+    this._highlightFocus.visible = false;
+    this.container.addChild(this._highlightFocus);
 
     /** @type {Graphics} Highlight overlay for selectedFrom */
     this._highlightFrom = new Graphics();
@@ -186,10 +136,9 @@ export class HexGridRenderer {
     this._highlightTo.visible = false;
     this.container.addChild(this._highlightTo);
 
-    /** @type {Graphics} Focus highlight for keyboard navigation */
-    this._highlightFocus = new Graphics();
-    this._highlightFocus.visible = false;
-    this.container.addChild(this._highlightFocus);
+    // Keep the arrow and pieces above the outlines, including on tiny islands.
+    this._routes = new Graphics();
+    this.container.addChild(this._routes);
 
     /** @type {{ x: Float64Array, y: Float64Array } | null} */
     this._cellPos = null;
@@ -197,32 +146,12 @@ export class HexGridRenderer {
     /** @type {number[] | null} cellIndex → areaId */
     this._cellToArea = null;
 
-    /** @type {{ cell: number, dir: number }[][]} Cached borders per area */
-    this._borders = [];
-
     /** @type {import('../engine/types.js').GameState | null} */
     this._lastState = null;
 
-    /** @type {number} Current border color (theme-dependent) */
-    this._borderColor = BORDER_COLOR;
-    /** @type {number} Current highlight stroke color */
-    this._highlightColor = HIGHLIGHT_COLOR;
-    /** @type {number} Current highlight fill color */
-    this._highlightFill = HIGHLIGHT_FILL;
-    /** @type {number} Current attack-candidate highlight color */
-    this._candidateAttackerColor = THEMES.dark.candidateAttacker;
-    /** @type {number} Current attack-target highlight color */
-    this._candidateTargetColor = THEMES.dark.candidateTarget;
-    /** @type {number} Rim drawn under a candidate ring so it reads on any territory */
-    this._candidateHaloColor = THEMES.dark.candidateHalo;
-    /** @type {boolean} Color-blind mode */
     this._colorBlindMode = false;
 
-    /**
-     * @type {Set<string>} Call-site labels that have already reported a missing
-     * border for the current map — see `_warnMissingBorder`, which is also where
-     * a label finer than a method name is explained. Cleared by `drawMap`.
-     */
+    /** @type {Set<string>} Overlays that already reported a missing border on this map. */
     this._missingBorderWarned = new Set();
 
     /** @type {number[]} Territories currently marked by the board-hint layer */
@@ -241,29 +170,13 @@ export class HexGridRenderer {
     return owner >= 0 ? palette[owner % palette.length] : 0x888888;
   }
 
-  /**
-   * Apply a theme to the renderer.
-   *
-   * Every key is required — `themes.test.js` pins that on each entry of THEMES,
-   * so a missing one is a bug in the theme, not a case to paper over here.
-   *
-   * @param {{ borderColor: number, highlightColor: number, highlightFill: number,
-   *   candidateAttacker: number, candidateTarget: number, candidateHalo: number }} theme
-   */
   setTheme(theme) {
-    this._borderColor = theme.borderColor;
-    this._highlightColor = theme.highlightColor;
-    this._highlightFill = theme.highlightFill;
-    this._candidateAttackerColor = theme.candidateAttacker;
-    this._candidateTargetColor = theme.candidateTarget;
-    this._candidateHaloColor = theme.candidateHalo;
+    this._theme = theme;
     this._redrawCandidates();
+    if (this._fromId) this.setHighlight('from', this._fromId);
+    if (this._toId) this.setHighlight('to', this._toId);
   }
 
-  /**
-   * Toggle color-blind mode.
-   * @param {boolean} enabled
-   */
   setColorBlindMode(enabled) {
     this._colorBlindMode = enabled;
   }
@@ -280,10 +193,8 @@ export class HexGridRenderer {
   }
 
   /**
-   * Draw the full map from scratch.
-   *
-   * Called once when a new game starts. Computes cell positions, traces
-   * borders, and creates a Graphics object per territory.
+   * Replace the displayed map at game start, on a reroll or on replay load.
+   * Ownership changes reuse the same contours and Graphics.
    *
    * @param {import('../engine/types.js').GameState} state
    */
@@ -297,62 +208,48 @@ export class HexGridRenderer {
     // Build cellToArea lookup
     this._cellToArea = buildCellToArea(areas, grid.cellCount);
 
-    // Remove old territory graphics — destroy() them with context:true (like
-    // every other destroy in this file), or their GraphicsContext GPU geometry
-    // leaks each time drawMap rebuilds the board (game start, every replay load)
-    for (const gfx of this._territoryGfx) {
-      if (gfx) {
-        this.container.removeChild(gfx);
-        gfx.destroy({ context: true });
-      }
-    }
+    // The render group and coast outlive each map. Release the old land
+    // geometry while retaining the paint textures shared across games.
+    for (const gfx of this._land.removeChildren()) gfx.destroy({ context: true });
+    this._coast.clear();
     this._territoryGfx = new Array(areas.length).fill(null);
-    this._borders = new Array(areas.length).fill(null);
-    // ...and a new set of borders is a new chance to be pointed at the wrong
-    // game, so each overlay gets its missing-border report back (#211 item 4).
     this._missingBorderWarned.clear();
+    this._cancelReinforcements?.();
+    this.clearSelectionHighlights();
+    this.setAttackPreview(null, null, true);
+    this._geometry = new Array(areas.length);
+    this.centers = new Array(areas.length);
+    this._pieceSizes = [];
 
-    // Borders are being retraced from scratch: anything the board-hint layer
-    // drew against the previous map's outlines is now stale geometry.
-    this.clearCandidateHighlights();
-
-    // Trace borders and draw each territory
     for (let a = 1; a < areas.length; a++) {
       const area = areas[a];
       if (!area || area.size === 0) continue;
-
-      // Trace boundary
       const border = traceBorder(area.cells, this._cellToArea, grid.adjacency, a);
-      this._borders[a] = border;
-
-      // Create Graphics and draw
+      const shape = territoryGeometry(area, border, this._cellPos);
+      this._geometry[a] = shape;
+      this.centers[a] = shape.center;
+      if (!shape.outline.length) {
+        this._warnMissingBorder('drawMap', a);
+        continue;
+      }
+      this._coast
+        .poly(shape.outline)
+        .fill(0x181635)
+        .stroke({ color: 0x12112c, width: 8, join: 'round' });
       const gfx = new Graphics();
-      const color = this._getPlayerColor(area.owner);
-      drawTerritoryPath(gfx, border, this._cellPos, color, this._borderColor, BORDER_WIDTH);
-
+      // The layered polygons exceed Pixi's automatic batching threshold.
+      // Draw them together and preserve the shared border order.
+      gfx.context.batchMode = 'batch';
       this._territoryGfx[a] = gfx;
-      // Insert behind highlights
-      this.container.addChildAt(gfx, 0);
+      this._land.addChildAt(gfx, 0);
+      this.redrawTerritory(a, state);
     }
+    this.bounds = boardBounds(this._geometry);
 
-    /*
-     * Scale + position the container so any preset size fits the base canvas.
-     * Dice live inside this same container, so they scale/move with it. The
-     * matching inverse lives in GameRenderer.screenToMap (divide by this scale).
-     */
     const layout = computeMapLayout(grid.width, grid.height);
     this.container.scale.set(layout.scale);
     this.container.x = layout.x;
     this.container.y = layout.y;
-
-    /*
-     * Ensure highlights are on top. This re-pins the from/to selection above
-     * everything added since — the keyboard focus ring included — while the
-     * board-hint layer keeps the index it was constructed at and stays the
-     * lowest overlay.
-     */
-    this.container.setChildIndex(this._highlightFrom, this.container.children.length - 1);
-    this.container.setChildIndex(this._highlightTo, this.container.children.length - 2);
   }
 
   /**
@@ -364,20 +261,58 @@ export class HexGridRenderer {
   redrawTerritory(areaId, state) {
     this._lastState = state;
     const gfx = this._territoryGfx[areaId];
-    const border = this._borders[areaId];
-    if (!gfx || !border) return;
+    if (!gfx) return;
 
     const area = state.areas[areaId];
-    const color = this._getPlayerColor(area.owner);
-    drawTerritoryPath(gfx, border, this._cellPos, color, this._borderColor, BORDER_WIDTH);
+    this._landPaint.paint(
+      gfx,
+      this._geometry[areaId].outline,
+      this._theme.borderColor,
+      this._getPlayerColor(area.owner),
+      this._colorBlindMode ? null : area.owner
+    );
   }
 
-  /**
-   * Redraw all territories that changed ownership between two states.
-   *
-   * @param {import('../engine/types.js').GameState} prevState
-   * @param {import('../engine/types.js').GameState} nextState
-   */
+  setAttackPreview(preview, group, showConnections) {
+    if (this._group !== group) {
+      const members = group && new Set(group.ids);
+      for (let id = 1; id < this._territoryGfx.length; id++) {
+        const land = this._territoryGfx[id];
+        if (land) land.alpha = !members || members.has(id) ? 1 : 0.45;
+      }
+    }
+    this._group = group;
+    this._preview = preview;
+    this._showConnections = showConnections;
+    paintRoutes(
+      this._routes,
+      {
+        centers: this.centers,
+        bounds: this.bounds,
+        scaleX: this._scaleX,
+        scaleY: this._scaleY,
+        sizes: this._pieceSizes,
+      },
+      preview,
+      group,
+      showConnections
+    );
+  }
+
+  /** Final CSS sizes may change even at the same zoom, e.g. switching dice styles. */
+  setScale(x, y, sizes = []) {
+    this._scaleX = x;
+    this._scaleY = y;
+    this._pieceSizes = sizes;
+    // Navigation and particle effects follow the base, which stays on land.
+    sizes.forEach((piece, id) => {
+      if (piece?.base) this.centers[id] = piece.base;
+    });
+    if (this._preview || this._group) {
+      this.setAttackPreview(this._preview, this._group, this._showConnections);
+    }
+  }
+
   updateFromState(prevState, nextState) {
     this._lastState = nextState;
     for (let a = 1; a < nextState.areas.length; a++) {
@@ -388,30 +323,11 @@ export class HexGridRenderer {
   }
 
   /**
-   * Report an overlay asked to paint a territory this renderer has no traced
-   * border for — the caller is drawing against a board we aren't showing, the
-   * same store/renderer map mismatch `setCandidateHighlights` has warned about
-   * all along (#211 item 4). Both callers still return without painting: this
-   * runs from a focus listener and from click handling, where throwing over a
-   * cosmetic overlay would be far worse than a missing ring. A border that
-   * traced to nothing counts as missing too — `traceBorder` returns `[]` when it
-   * finds no perimeter, which is truthy, and `appendTerritoryPath` draws nothing
-   * under two segments, so a bare `!border` check would flag a layer visible
-   * over no geometry (the case `setCandidateHighlights` guards the same way).
+   * A missing or empty perimeter can mean the renderer and store have different
+   * maps. Hide the invalid ring and warn once per overlay per map so an arrow
+   * key burst keeps the original error visible (#211).
    *
-   * Once per LABEL per map, not once per call. `setFocusHighlight` is the
-   * reason: it is called once per *hop*, so an arrow burst across a mismatched
-   * board would otherwise print a line per keypress and bury the first report.
-   * `setHighlight` is called once per selection click, which is far less, but it
-   * is capped the same way, because one mismatched map is one report per label
-   * either way. (The sibling `setCandidateHighlights` can afford a line per
-   * call — each of its calls is one whole hint set.) `drawMap` clears the record
-   * along with `_borders`, since a freshly traced map is a fresh chance to be
-   * wired against the wrong game.
-   *
-   * The label is the caller's to choose, not `method.name`: `setHighlight` puts
-   * `which` in its own so the console line says which ring went missing, and the
-   * from and to rings get separate budgets as a consequence.
+   * Include the selection side in its label so both rings can report a miss.
    *
    * @param {string} label - Identifies the calling site, for the message
    * @param {number} areaId - The id with no border
@@ -433,52 +349,39 @@ export class HexGridRenderer {
    * @param {number} areaId
    */
   setHighlight(which, areaId) {
+    if (which === 'from') this._fromId = areaId;
+    else this._toId = areaId;
     const gfx = which === 'from' ? this._highlightFrom : this._highlightTo;
-    const border = this._borders[areaId];
-    if (!border || border.length < 2) {
+    const outline = this._geometry[areaId]?.outline;
+    if (!outline?.length) {
       this._warnMissingBorder(`setHighlight('${which}')`, areaId);
-      // Down, not left as it was: a ring still up from the last call would
-      // mark a territory this call was asked to leave.
       gfx.visible = false;
       gfx.clear();
       return;
     }
 
     gfx.visible = true;
-    drawTerritoryPath(
+    paintSelection(
       gfx,
-      border,
-      this._cellPos,
-      this._highlightFill,
-      this._highlightColor,
-      BORDER_WIDTH,
-      0.3
+      outline,
+      which === 'from' ? this._theme.highlightFrom : this._theme.highlightColor
     );
   }
 
-  /**
-   * Show a focus highlight on a territory (keyboard navigation).
-   * Uses a thin white semi-transparent border distinct from selection highlights.
-   *
-   * Its own Graphics, stacked above the board hints, so its darkened fill
-   * separates the focused territory from the thin attacker rims around it. The
-   * two layers are independent: moving focus never disturbs the hints, and
-   * repainting the hints never disturbs focus.
-   *
-   * @param {number} areaId
-   */
   setFocusHighlight(areaId) {
-    const border = this._borders[areaId];
-    if (!border || border.length < 2) {
+    const points = this._geometry[areaId]?.outline;
+    if (!points?.length) {
       this._warnMissingBorder('setFocusHighlight', areaId);
-      // The ring is a cursor: an honest absence beats one left on the last
-      // territory while the store already points at this one.
       this.clearFocusHighlight();
       return;
     }
     this._highlightFocus.visible = true;
-    drawTerritoryPath(this._highlightFocus, border, this._cellPos, 0x000000, 0xffffff, 3);
-    this._highlightFocus.alpha = 0.7;
+    this._highlightFocus.clear();
+    this._highlightFocus
+      .poly(points)
+      .fill({ color: 0x16152f, alpha: 0.22 })
+      .stroke({ color: 0x17142f, width: 12, join: 'round' });
+    this._highlightFocus.poly(points).stroke({ color: 0xffffff, width: 9.5, join: 'round' });
   }
 
   /**
@@ -486,11 +389,8 @@ export class HexGridRenderer {
    * now". Replaces whatever the layer held before — one call paints the whole
    * set.
    *
-   * The treatments are deliberately quieter than `setHighlight`'s selection
-   * ring, and differ from each other in weight as well as hue so they don't
-   * rely on color alone:
-   *   'attacker' — your territories that could start an attack (thin ring)
-   *   'target'   — the enemies the selected territory can reach (denser ring)
+   * Attacker and target hints differ in color, dash length and line weight.
+   * The solid selection ring stays visible above both.
    *
    * Both arguments are programmer-supplied, not runtime data, so a bad one is a
    * wiring bug and throws. Coercing them instead would paint the wrong
@@ -538,31 +438,16 @@ export class HexGridRenderer {
       return;
     }
 
-    /*
-     * A target is the louder mark of the two: a fat warm ring over a warm wash,
-     * against the attack candidate's thin white outline. Halo first, bright core
-     * on top — see the `candidateHalo` note in themes.js for why.
-     */
     const isTarget = this._candidateKind === 'target';
-    const color = isTarget ? this._candidateTargetColor : this._candidateAttackerColor;
-    const coreWidth = isTarget ? 5 : 2;
-    const haloWidth = coreWidth + 4;
-    const fillAlpha = isTarget ? 0.25 : 0.1;
-
     let drew = false;
     const skipped = [];
     for (const id of ids) {
-      const border = this._borders[id];
-      if (!border) {
+      const outline = this._geometry[id]?.outline;
+      if (!outline?.length) {
         skipped.push(id);
         continue;
       }
-      // A degenerate outline draws nothing (appendTerritoryPath bails under two
-      // segments), so it must not be what makes the layer visible.
-      if (border.length < 2) continue;
-      const pos = this._cellPos;
-      appendTerritoryPath(gfx, border, pos, color, this._candidateHaloColor, haloWidth, 0);
-      appendTerritoryPath(gfx, border, pos, color, color, coreWidth, fillAlpha);
+      paintHint(gfx, outline, this._theme, isTarget);
       drew = true;
     }
 
@@ -591,12 +476,13 @@ export class HexGridRenderer {
   }
 
   /**
-   * Clear the selection rings and the board hints; leaves the keyboard focus
-   * ring — the cursor — alone. The mid-game clear: nothing about where the
-   * keyboard is has changed (#211).
+   * Clear the selection rings and hints while preserving the keyboard cursor.
+   * The store controls the forecast and group links independently.
    */
   clearSelectionHighlights() {
     this.clearCandidateHighlights();
+    this._fromId = null;
+    this._toId = null;
     this._highlightFrom.visible = false;
     this._highlightFrom.clear();
     this._highlightTo.visible = false;
@@ -610,62 +496,22 @@ export class HexGridRenderer {
    * clearSelectionHighlights() (#211).
    */
   clearHighlights() {
+    this._cancelReinforcements?.();
+    this.setAttackPreview(null, null, true);
     this.clearFocusHighlight();
     this.clearSelectionHighlights();
   }
 
-  /**
-   * Hit test: convert pixel coordinates (relative to the container) to an area ID.
-   *
-   * Uses a cell lookup — finds the closest cell center to the click point,
-   * then returns the area owning that cell.
-   *
-   * @param {number} localX - X relative to the map container
-   * @param {number} localY - Y relative to the map container
-   * @returns {number} areaId, or 0 if no territory
-   */
   hitTest(localX, localY) {
-    if (!this._cellPos || !this._cellToArea || !this._lastState) return 0;
-
-    const { grid } = this._lastState;
-
-    // Convert pixel to approximate cell row/col
-    const row = Math.round(localY / CELL_HEIGHT);
-    const offset = row % 2 ? CELL_WIDTH / 2 : 0;
-    const col = Math.round((localX - offset) / CELL_WIDTH);
-
-    // Check the candidate cell and its immediate neighbors for closest match
-    const candidates = [];
-    for (let dr = -1; dr <= 1; dr++) {
-      for (let dc = -1; dc <= 1; dc++) {
-        const r = row + dr;
-        const c = col + dc;
-        if (r >= 0 && r < grid.height && c >= 0 && c < grid.width) {
-          candidates.push(r * grid.width + c);
-        }
-      }
-    }
-
-    let bestDist = Infinity;
-    let bestArea = 0;
-    for (const ci of candidates) {
-      // Cell center is at (cellPos.x + CELL_WIDTH/2, cellPos.y + CELL_HEIGHT/2)
-      const cx = this._cellPos.x[ci] + CELL_WIDTH / 2;
-      const cy = this._cellPos.y[ci] + CELL_HEIGHT / 2;
-      const dx = localX - cx;
-      const dy = localY - cy;
-      const dist = dx * dx + dy * dy;
-      if (dist < bestDist) {
-        bestDist = dist;
-        bestArea = this._cellToArea[ci];
-      }
-    }
-
-    return bestArea;
+    if (!this._lastState) return 0;
+    const cell = cellAt(localX, localY, this._lastState.grid);
+    return this._cellToArea[cell] ?? 0;
   }
 
   /** Dispose of all graphics. */
   destroy() {
+    this._cancelReinforcements?.();
     this.container.destroy({ children: true, context: true });
+    this._landPaint.destroy();
   }
 }

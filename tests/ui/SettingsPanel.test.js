@@ -25,6 +25,7 @@ function createMockPreferencesManager(initial = {}) {
     reducedMotion: 'system',
     muted: false,
     boardHints: 'on',
+    showConnections: 'on',
     ...initial,
   };
   return {
@@ -48,6 +49,7 @@ function renderPanel(storeOverrides = {}, prefsOverrides = {}) {
       reducedMotion: 'system',
       muted: false,
       boardHints: 'on',
+      showConnections: 'on',
       ...prefsOverrides,
     },
     ...storeOverrides,
@@ -81,7 +83,9 @@ afterEach(() => {
 function optionIn(groupLabel, optionLabel) {
   const group = container.querySelector(`[role="group"][aria-label="${groupLabel}"]`);
   if (!group) return null;
-  return Array.from(group.querySelectorAll('button')).find(b => b.textContent === optionLabel);
+  return Array.from(group.querySelectorAll('button')).find(
+    b => b.lastChild.textContent === optionLabel
+  );
 }
 
 /*
@@ -97,30 +101,29 @@ describe('SettingsPanel', () => {
    * -----------------------------------------------------------------------
    */
 
-  it('renders the settings die button', () => {
+  it('renders the Settings button', () => {
     renderPanel();
     const btn = container.querySelector('button[aria-label="Settings"]');
     expect(btn).toBeTruthy();
     expect(btn.getAttribute('aria-expanded')).toBe('false');
 
-    // The die art must actually render (an empty pill would be an invisible
-    // trigger), and stay decorative — the button's aria-label is the name.
+    // The sliders icon is decorative, the trigger has its own accessible name.
     const svg = btn.querySelector('svg');
     expect(svg).toBeTruthy();
     expect(svg.getAttribute('aria-hidden')).toBe('true');
   });
 
-  it('opens panel on die button click', () => {
+  it('opens panel on Settings click', () => {
     renderPanel();
     const btn = container.querySelector('button[aria-label="Settings"]');
 
     act(() => btn.click());
 
     expect(btn.getAttribute('aria-expanded')).toBe('true');
-    expect(container.textContent).toContain('SETTINGS');
+    expect(container.textContent).toContain('Settings');
   });
 
-  it('closes panel on second die button click', () => {
+  it('closes panel on a second Settings click', () => {
     renderPanel();
     const btn = container.querySelector('button[aria-label="Settings"]');
 
@@ -128,7 +131,7 @@ describe('SettingsPanel', () => {
     act(() => btn.click()); // close
 
     expect(btn.getAttribute('aria-expanded')).toBe('false');
-    expect(container.textContent).not.toContain('SETTINGS');
+    expect(container.textContent).not.toContain('Settings');
   });
 
   /*
@@ -142,16 +145,16 @@ describe('SettingsPanel', () => {
 
   it('keeps its open state in the store, on every way in and out', () => {
     const { store } = renderPanel();
-    const dieBtn = container.querySelector('button[aria-label="Settings"]');
+    const trigger = container.querySelector('button[aria-label="Settings"]');
     expect(store.getState().settingsOpen).toBe(false);
 
-    act(() => dieBtn.click());
+    act(() => trigger.click());
     expect(store.getState().settingsOpen).toBe(true);
 
-    act(() => dieBtn.click());
+    act(() => trigger.click());
     expect(store.getState().settingsOpen).toBe(false);
 
-    act(() => dieBtn.click());
+    act(() => trigger.click());
     act(() => {
       document.dispatchEvent(
         new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })
@@ -159,7 +162,7 @@ describe('SettingsPanel', () => {
     });
     expect(store.getState().settingsOpen).toBe(false);
 
-    act(() => dieBtn.click());
+    act(() => trigger.click());
     const outside = document.createElement('div');
     document.body.appendChild(outside);
     try {
@@ -176,12 +179,12 @@ describe('SettingsPanel', () => {
   // state with an effect mirroring it outward would render this one closed.
   it('renders open when the flag is written from outside', () => {
     const { store } = renderPanel();
-    const dieBtn = container.querySelector('button[aria-label="Settings"]');
+    const trigger = container.querySelector('button[aria-label="Settings"]');
 
     act(() => store.setState({ settingsOpen: true }));
 
-    expect(dieBtn.getAttribute('aria-expanded')).toBe('true');
-    expect(container.textContent).toContain('SETTINGS');
+    expect(trigger.getAttribute('aria-expanded')).toBe('true');
+    expect(container.textContent).toContain('Settings');
   });
 
   /*
@@ -244,10 +247,10 @@ describe('SettingsPanel', () => {
    * -----------------------------------------------------------------------
    */
 
-  it('calls setPref with light theme when selecting Light', () => {
+  it('switches to the light theme when selecting Light', () => {
     const { pm } = renderPanel();
-    const dieBtn = container.querySelector('button[aria-label="Settings"]');
-    act(() => dieBtn.click());
+    const trigger = container.querySelector('button[aria-label="Settings"]');
+    act(() => trigger.click());
 
     const darkBtn = optionIn('Theme', 'Dark');
     const lightBtn = optionIn('Theme', 'Light');
@@ -267,8 +270,8 @@ describe('SettingsPanel', () => {
 
   it('shows Off pressed by default and enables color-blind mode when selecting On', () => {
     const { pm } = renderPanel();
-    const dieBtn = container.querySelector('button[aria-label="Settings"]');
-    act(() => dieBtn.click());
+    const trigger = container.querySelector('button[aria-label="Settings"]');
+    act(() => trigger.click());
 
     const onBtn = optionIn('Color-blind', 'On');
     const offBtn = optionIn('Color-blind', 'Off');
@@ -282,8 +285,8 @@ describe('SettingsPanel', () => {
 
   it('disables color-blind mode when selecting Off while enabled', () => {
     const { pm } = renderPanel({}, { colorBlindMode: true });
-    const dieBtn = container.querySelector('button[aria-label="Settings"]');
-    act(() => dieBtn.click());
+    const trigger = container.querySelector('button[aria-label="Settings"]');
+    act(() => trigger.click());
 
     expect(optionIn('Color-blind', 'On').getAttribute('aria-pressed')).toBe('true');
 
@@ -298,17 +301,30 @@ describe('SettingsPanel', () => {
    * -----------------------------------------------------------------------
    */
 
-  it('calls setPref to switch dice display to number', () => {
-    const { pm } = renderPanel();
-    const dieBtn = container.querySelector('button[aria-label="Settings"]');
-    act(() => dieBtn.click());
+  it('offers Auto by default and explains when the view changes', () => {
+    renderPanel();
+    act(() => container.querySelector('button[aria-label="Settings"]').click());
+    const auto = optionIn('Dice style', 'Auto');
+    expect(auto.getAttribute('aria-pressed')).toBe('true');
+    expect(document.getElementById(auto.getAttribute('aria-describedby')).textContent).toContain(
+      'smaller screens or when stacks would be hard to read'
+    );
+  });
 
-    const numberBtn = optionIn('Dice style', 'Number');
-    expect(numberBtn).toBeTruthy();
-
-    act(() => numberBtn.click());
-
-    expect(pm.set).toHaveBeenCalledWith('diceDisplayMode', 'number');
+  it.each([
+    ['Auto', 'dice'],
+    ['Stacks', 'stacks'],
+    ['Angled', 'angled'],
+    ['Face-on', 'face-on'],
+    ['Number', 'number'],
+  ])('shows and selects the %s dice style', (label, value) => {
+    const { pm } = renderPanel({}, { diceDisplayMode: value });
+    act(() => container.querySelector('button[aria-label="Settings"]').click());
+    const button = optionIn('Dice style', label);
+    expect(button.getAttribute('aria-pressed')).toBe('true');
+    expect(button.querySelector('svg').getAttribute('aria-hidden')).toBe('true');
+    act(() => button.click());
+    expect(pm.set).toHaveBeenCalledWith('diceDisplayMode', value);
   });
 
   /*
@@ -317,10 +333,10 @@ describe('SettingsPanel', () => {
    * -----------------------------------------------------------------------
    */
 
-  it('calls setPref to mute when selecting Sound Off', () => {
+  it('mutes when selecting Sound Off', () => {
     const { pm } = renderPanel();
-    const dieBtn = container.querySelector('button[aria-label="Settings"]');
-    act(() => dieBtn.click());
+    const trigger = container.querySelector('button[aria-label="Settings"]');
+    act(() => trigger.click());
 
     const onBtn = optionIn('Sound', 'On');
     const offBtn = optionIn('Sound', 'Off');
@@ -331,10 +347,10 @@ describe('SettingsPanel', () => {
     expect(pm.set).toHaveBeenCalledWith('muted', true);
   });
 
-  it('calls setPref to unmute when selecting Sound On while muted', () => {
+  it('unmutes when selecting Sound On', () => {
     const { pm } = renderPanel({}, { muted: true });
-    const dieBtn = container.querySelector('button[aria-label="Settings"]');
-    act(() => dieBtn.click());
+    const trigger = container.querySelector('button[aria-label="Settings"]');
+    act(() => trigger.click());
 
     const offBtn = optionIn('Sound', 'Off');
     expect(offBtn.getAttribute('aria-pressed')).toBe('true');
@@ -350,10 +366,10 @@ describe('SettingsPanel', () => {
    * -----------------------------------------------------------------------
    */
 
-  it('calls setPref with animationSpeed value', () => {
+  it('saves the animation speed as a number', () => {
     const { pm } = renderPanel();
-    const dieBtn = container.querySelector('button[aria-label="Settings"]');
-    act(() => dieBtn.click());
+    const trigger = container.querySelector('button[aria-label="Settings"]');
+    act(() => trigger.click());
 
     const speedBtn = optionIn('Speed', '2x');
     expect(speedBtn).toBeTruthy();
@@ -369,10 +385,10 @@ describe('SettingsPanel', () => {
    * -----------------------------------------------------------------------
    */
 
-  it('calls setPref with reducedMotion value', () => {
+  it('saves the reduced motion setting', () => {
     const { pm } = renderPanel();
-    const dieBtn = container.querySelector('button[aria-label="Settings"]');
-    act(() => dieBtn.click());
+    const trigger = container.querySelector('button[aria-label="Settings"]');
+    act(() => trigger.click());
 
     const onBtn = optionIn('Reduce motion', 'On');
     expect(onBtn).toBeTruthy();
@@ -396,7 +412,7 @@ describe('SettingsPanel', () => {
     expect(optionIn('Board hints', 'Off').getAttribute('aria-pressed')).toBe('false');
   });
 
-  it('calls setPref with the boardHints value', () => {
+  it('saves the board hints setting', () => {
     const { pm } = renderPanel();
     act(() => container.querySelector('button[aria-label="Settings"]').click());
 
@@ -412,18 +428,51 @@ describe('SettingsPanel', () => {
     expect(optionIn('Board hints', 'Off').getAttribute('aria-pressed')).toBe('true');
   });
 
+  it('offers connection lines by default even when board hints are off', () => {
+    const { pm } = renderPanel({}, { boardHints: 'off' });
+    act(() => container.querySelector('button[aria-label="Settings"]').click());
+    expect(optionIn('Show connections', 'On').getAttribute('aria-pressed')).toBe('true');
+    expect(optionIn('Show connections', 'Off').getAttribute('aria-pressed')).toBe('false');
+
+    act(() => optionIn('Show connections', 'Off').click());
+    expect(pm.set).toHaveBeenCalledExactlyOnceWith('showConnections', 'off');
+  });
+
+  it('allows restoring preview connections independently of board hints', () => {
+    const { pm } = renderPanel({}, { showConnections: 'off' });
+    act(() => container.querySelector('button[aria-label="Settings"]').click());
+    expect(optionIn('Board hints', 'On').getAttribute('aria-pressed')).toBe('true');
+    expect(optionIn('Show connections', 'Off').getAttribute('aria-pressed')).toBe('true');
+
+    act(() => optionIn('Show connections', 'On').click());
+    expect(pm.set).toHaveBeenCalledExactlyOnceWith('showConnections', 'on');
+  });
+
+  it.each([
+    [undefined, 'On', 'Off'],
+    ['off', 'Off', 'On'],
+  ])('shows and changes the reselect shortcut with saved value %s', (saved, active, next) => {
+    const { pm } = renderPanel({}, { rollOnReselect: saved });
+    act(() => container.querySelector('button[aria-label="Settings"]').click());
+    expect(optionIn('Reselect target to roll', active).getAttribute('aria-pressed')).toBe('true');
+    const toggle = optionIn('Reselect target to roll', next);
+    expect(toggle.getAttribute('aria-pressed')).toBe('false');
+    act(() => toggle.click());
+    expect(pm.set).toHaveBeenCalledExactlyOnceWith('rollOnReselect', next.toLowerCase());
+  });
+
   /*
    * -----------------------------------------------------------------------
    * Escape and click-outside
    * -----------------------------------------------------------------------
    */
 
-  it('closes panel on Escape key', () => {
+  it('closes the panel and returns focus to Settings on Escape', () => {
     renderPanel();
-    const dieBtn = container.querySelector('button[aria-label="Settings"]');
-    act(() => dieBtn.click());
+    const trigger = container.querySelector('button[aria-label="Settings"]');
+    act(() => trigger.click());
 
-    expect(container.textContent).toContain('SETTINGS');
+    act(() => optionIn('Theme', 'Light').focus());
 
     act(() => {
       document.dispatchEvent(
@@ -431,7 +480,8 @@ describe('SettingsPanel', () => {
       );
     });
 
-    expect(dieBtn.getAttribute('aria-expanded')).toBe('false');
+    expect(trigger.getAttribute('aria-expanded')).toBe('false');
+    expect(document.activeElement).toBe(trigger);
   });
 
   // The rules card layers over the dropdown and claims Escape from a capture-phase
@@ -439,8 +489,8 @@ describe('SettingsPanel', () => {
   // yield is what lets KeyboardController pass Escape through to this panel.
   it('ignores an Escape another handler already claimed', () => {
     const { store } = renderPanel();
-    const dieBtn = container.querySelector('button[aria-label="Settings"]');
-    act(() => dieBtn.click());
+    const trigger = container.querySelector('button[aria-label="Settings"]');
+    act(() => trigger.click());
 
     act(() => {
       const event = new KeyboardEvent('keydown', {
@@ -452,14 +502,14 @@ describe('SettingsPanel', () => {
       document.dispatchEvent(event);
     });
 
-    expect(dieBtn.getAttribute('aria-expanded')).toBe('true');
+    expect(trigger.getAttribute('aria-expanded')).toBe('true');
     expect(store.getState().settingsOpen).toBe(true);
   });
 
   it('consumes Escape while open so a screen-level handler does not also fire (#180)', () => {
     renderPanel();
-    const dieBtn = container.querySelector('button[aria-label="Settings"]');
-    act(() => dieBtn.click());
+    const trigger = container.querySelector('button[aria-label="Settings"]');
+    act(() => trigger.click());
 
     // MapPreview's back-on-Escape listens on window, one hop up the bubble path.
     const onWindowEscape = vi.fn();
@@ -474,16 +524,16 @@ describe('SettingsPanel', () => {
       window.removeEventListener('keydown', onWindowEscape);
     }
 
-    expect(dieBtn.getAttribute('aria-expanded')).toBe('false');
+    expect(trigger.getAttribute('aria-expanded')).toBe('false');
     expect(onWindowEscape).not.toHaveBeenCalled();
   });
 
   it('closes panel on click outside', () => {
     renderPanel();
-    const dieBtn = container.querySelector('button[aria-label="Settings"]');
-    act(() => dieBtn.click());
+    const trigger = container.querySelector('button[aria-label="Settings"]');
+    act(() => trigger.click());
 
-    expect(container.textContent).toContain('SETTINGS');
+    expect(container.textContent).toContain('Settings');
 
     // Create an element outside the panel to click on
     const outside = document.createElement('div');
@@ -493,22 +543,22 @@ describe('SettingsPanel', () => {
       outside.dispatchEvent(new Event('pointerdown', { bubbles: true }));
     });
 
-    expect(dieBtn.getAttribute('aria-expanded')).toBe('false');
+    expect(trigger.getAttribute('aria-expanded')).toBe('false');
     document.body.removeChild(outside);
   });
 
   it('stays open when clicking an option inside the panel', () => {
     renderPanel();
-    const dieBtn = container.querySelector('button[aria-label="Settings"]');
-    act(() => dieBtn.click());
+    const trigger = container.querySelector('button[aria-label="Settings"]');
+    act(() => trigger.click());
 
     // A pointerdown inside the panel must not trip the click-outside handler.
     act(() => {
       optionIn('Theme', 'Light').dispatchEvent(new Event('pointerdown', { bubbles: true }));
     });
 
-    expect(dieBtn.getAttribute('aria-expanded')).toBe('true');
-    expect(container.textContent).toContain('SETTINGS');
+    expect(trigger.getAttribute('aria-expanded')).toBe('true');
+    expect(container.textContent).toContain('Settings');
   });
 
   /*
@@ -519,20 +569,20 @@ describe('SettingsPanel', () => {
 
   it('applies the open animation class by default', () => {
     renderPanel();
-    const dieBtn = container.querySelector('button[aria-label="Settings"]');
-    act(() => dieBtn.click());
+    const trigger = container.querySelector('button[aria-label="Settings"]');
+    act(() => trigger.click());
 
     const panel = container.querySelector('.dw-set-panel');
-    expect(panel.classList.contains('dw-set-panel-anim')).toBe(true);
+    expect(panel.classList.contains('tt-popup-anim')).toBe(true);
   });
 
   it('omits the open animation class when reduced motion is on', () => {
     renderPanel({}, { reducedMotion: 'on' });
-    const dieBtn = container.querySelector('button[aria-label="Settings"]');
-    act(() => dieBtn.click());
+    const trigger = container.querySelector('button[aria-label="Settings"]');
+    act(() => trigger.click());
 
     const panel = container.querySelector('.dw-set-panel');
-    expect(panel.classList.contains('dw-set-panel-anim')).toBe(false);
+    expect(panel.classList.contains('tt-popup-anim')).toBe(false);
   });
 
   /*
@@ -543,8 +593,8 @@ describe('SettingsPanel', () => {
 
   it('offers a source-repository link in the open panel', () => {
     renderPanel();
-    const dieBtn = container.querySelector('button[aria-label="Settings"]');
-    act(() => dieBtn.click());
+    const trigger = container.querySelector('button[aria-label="Settings"]');
+    act(() => trigger.click());
 
     const link = container.querySelector('.dw-set-footer a');
     expect(link).toBeTruthy();
@@ -565,30 +615,27 @@ describe('SettingsPanel', () => {
    * -----------------------------------------------------------------------
    */
 
-  /*
-   * On a coarse pointer SETTINGS_CSS grows these rows through the doubled
-   * selector `.dw-opt.dw-set-opt`, doubled so it beats CHROME_CSS's own coarse
-   * `.dw-opt` on specificity rather than on which sheet a screen mounted last.
-   * Half of that selector lives here in the JSX, and the stylesheet pins in
-   * tests/ui/touchTargets.test.js cannot see it: drop `dw-opt` from the button
-   * and neither rule matches any more, the options fall back to the 27px box
-   * the audit measured, and every sheet pin stays green. So the class list is
-   * pinned as an exact set rather than as a `contains`: losing either class
-   * breaks the sizing silently, and a third one arriving is worth a look at
-   * what it does to the cascade.
-   */
-  it('carries both halves of the doubled option selector on every option', () => {
+  it('uses the same touch targets for every setting', () => {
     renderPanel();
     act(() => container.querySelector('button[aria-label="Settings"]').click());
 
-    const options = Array.from(container.querySelectorAll('[role="group"] button'));
-    // The panel is open, so every preference group is rendered.
+    const options = [...container.querySelectorAll('[role="group"] button')];
     expect(options.length).toBeGreaterThan(0);
+    expect(options.every(option => option.classList.contains('dw-set-opt'))).toBe(true);
+  });
 
-    const wrong = options
-      .map(opt => ({ label: opt.textContent, classes: [...opt.classList].sort() }))
-      .filter(({ classes }) => classes.join(' ') !== 'dw-opt dw-set-opt');
-    expect(wrong).toEqual([]);
+  it('connects the trigger to its named panel only while open', () => {
+    renderPanel();
+    const trigger = container.querySelector('button[aria-label="Settings"]');
+    expect(trigger.hasAttribute('aria-controls')).toBe(false);
+    act(() => trigger.click());
+    const panel = document.getElementById(trigger.getAttribute('aria-controls'));
+    expect(panel.classList.contains('dw-set-panel')).toBe(true);
+    expect(document.getElementById(panel.getAttribute('aria-labelledby')).textContent).toBe(
+      'Settings'
+    );
+    act(() => trigger.click());
+    expect(trigger.hasAttribute('aria-controls')).toBe(false);
   });
 
   /*
@@ -597,41 +644,15 @@ describe('SettingsPanel', () => {
    * -----------------------------------------------------------------------
    */
 
-  it('renders without crashing when preferences is null', () => {
-    const store = createGameStore({ preferences: null });
-    const pm = createMockPreferencesManager();
-    container = document.createElement('div');
-    document.body.appendChild(container);
+  it('selects one default per setting when preferences are unavailable', () => {
+    renderPanel({ preferences: null });
+    act(() => container.querySelector('button[aria-label="Settings"]').click());
 
-    act(() => {
-      render(h(SettingsPanel, { store, preferencesManager: pm }), container);
-    });
-
-    const btn = container.querySelector('button[aria-label="Settings"]');
-    expect(btn).toBeTruthy();
-  });
-});
-
-/*
- * The heading is lettered in the logotype bevel, which used to be a hardcoded
- * #ff9c00 here — unreadable (1.83:1) on the light theme's dropdown. It now goes
- * through the --ui-bevel-* tokens; themes.test.js measures what those resolve
- * to, so what matters here is that the stylesheet actually asks for them and
- * that no literal survived the swap. The die art keeps its own fixed palette,
- * but that lives in a JS object, never in this CSS.
- */
-describe('SettingsPanel — heading bevel tokens (#220)', () => {
-  /** The panel's stylesheet: CHROME_CSS + SETTINGS_CSS in one mounted <style>. */
-  const styleText = () => container.querySelector('style').textContent;
-
-  it('letters the heading in the bevel tokens', () => {
-    renderPanel();
-    expect(styleText()).toContain('color: var(--ui-bevel-face);');
-    expect(styleText()).toContain('text-shadow: var(--ui-bevel-shadow);');
-  });
-
-  it('leaves no hardcoded wordmark orange in the panel CSS', () => {
-    renderPanel();
-    expect(styleText().toLowerCase()).not.toContain('#ff9c00');
+    const groups = container.querySelectorAll('[role="group"]');
+    expect(groups.length).toBeGreaterThan(0);
+    for (const group of groups) {
+      expect(group.querySelectorAll('[aria-pressed="true"]')).toHaveLength(1);
+    }
+    expect(optionIn('Reselect target to roll', 'On').getAttribute('aria-pressed')).toBe('true');
   });
 });

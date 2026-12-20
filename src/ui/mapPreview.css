@@ -1,0 +1,296 @@
+/* Size the board last. The toolbar and action card must fit even while
+   a phone browser covers part of the layout viewport. */
+.dw-preview {
+  container: preview / size;
+  height: 100%;
+  color: var(--ui-text);
+  -webkit-font-smoothing: antialiased;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.preview-layout {
+  --gap: clamp(12px, 2.7cqh, 32px);
+  height: 100%;
+  max-width: 1680px;
+  margin: auto;
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr) auto;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--gap);
+  padding: var(--gap) clamp(12px, 2.8cqw, 54px) max(20px, 4cqh, env(safe-area-inset-bottom));
+  font: 750 clamp(14px, min(1.64cqw, 2.5cqh), 22px) / 1.2 var(--copy);
+}
+
+.dw-preview :is(header, .dw-preview-dock) {
+  pointer-events: auto;
+}
+.dw-preview button {
+  cursor: pointer;
+  touch-action: manipulation;
+}
+.dw-preview button:focus-visible,
+.dw-preview [role='alert']:focus-visible {
+  outline: 3px solid var(--ui-text);
+  outline-offset: 3px;
+}
+
+.preview-warnings {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 0.25rem;
+  max-height: min(16cqh, 8rem);
+  overflow-y: auto;
+}
+/* Keep the warning readable over every board in both themes (#220). */
+.preview-warnings > div {
+  font-size: clamp(13px, 0.94em, 17px);
+  color: var(--ui-text);
+  background: var(--ui-overlay-bg);
+  padding: 0.34em 0.65em;
+  border-radius: 0.6em;
+  border-left: 3px solid var(--ui-accent);
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+
+.preview-header {
+  grid-column: 1/-1;
+  display: grid;
+  grid-template-columns: 1fr auto 1fr;
+  align-items: center;
+  row-gap: 0.36em;
+}
+
+.preview-back,
+.dw-preview .tt-settings .dw-set-die {
+  min-width: 44px;
+  min-height: 44px;
+}
+.preview-back {
+  grid-area: 1/1;
+  justify-self: start;
+  display: flex;
+  align-items: center;
+  gap: 0.4em;
+  border: 0;
+  background: transparent;
+  font: 900 1.05em var(--copy);
+  color: inherit;
+}
+.preview-header .tt-settings {
+  grid-area: 1/3;
+  justify-self: end;
+}
+.preview-header .dw-set-panel {
+  max-height: calc(100cqh - var(--gap) - max(44px, 2.45em) - 20px);
+}
+
+.preview-header h1 {
+  grid-area: 1/2;
+}
+
+#preview-setup {
+  grid-column: 1/-1;
+  text-align: center;
+  text-wrap: balance;
+  font-size: 0.95em;
+  color: var(--sub);
+}
+#preview-setup span {
+  display: block;
+  color: var(--lilac);
+  font-weight: 900;
+  margin-top: 0.2em;
+}
+
+.dw-preview-map {
+  min-height: 0;
+  min-width: 0;
+}
+.dw-preview-dock {
+  justify-self: center;
+  width: min(100%, 49em);
+  max-height: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: 0.65em;
+}
+.preview-card {
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1em;
+  background: var(--panel);
+  border: 1px solid var(--ui-table-rim);
+  border-radius: 1.3em;
+  box-shadow: var(--lift);
+  padding: 1.2em 1.35em 1.45em;
+}
+
+.preview-seat {
+  display: flex;
+  align-items: center;
+  gap: 0.9em;
+}
+.preview-seat .tt-badge {
+  transform: rotate(-6deg);
+  font-size: 1.55em;
+}
+.preview-seat strong {
+  font: 400 1.56em/1.12 var(--display);
+}
+.preview-seat p {
+  color: var(--sub);
+  font-size: 0.94em;
+  margin-top: 0.22em;
+}
+
+.dw-preview-actions {
+  display: flex;
+  justify-content: end;
+  gap: 0.8em;
+  width: 53%;
+  margin-left: auto;
+}
+
+.dw-preview-actions button {
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  gap: 0.4em;
+  font: 400 1.4em/1 var(--display);
+  border-radius: 0.58em;
+  white-space: nowrap;
+  min-height: max(44px, 2.6em);
+}
+.dw-preview-actions .tt-icon {
+  width: 1.06em;
+  height: 1.06em;
+  stroke-width: 2.5;
+}
+.preview-new {
+  flex: 1;
+  background: color-mix(in srgb, var(--ui-text) 5%, transparent);
+  color: var(--ui-text);
+  border: 1px solid var(--control);
+  box-shadow:
+    inset 0 2px #ffffff0f,
+    0 3px #15102950;
+}
+.preview-new .tt-icon {
+  color: var(--lilac);
+}
+.dw-preview-actions .tt-gold {
+  width: 53%;
+}
+
+@media (hover: hover) {
+  .preview-back:hover {
+    color: var(--lilac);
+  }
+  .preview-new:hover {
+    border-color: var(--lilac);
+    background: color-mix(in srgb, var(--lilac) 13%, transparent);
+  }
+  .dw-preview-actions .tt-gold:hover {
+    filter: brightness(1.07);
+  }
+}
+.dw-preview-actions button:active {
+  transform: translateY(2px);
+}
+
+@container preview (max-width: 679px) {
+  .preview-layout {
+    font-size: clamp(13px, min(3.94cqw, 2.54cqh), 18px);
+  }
+  .preview-back {
+    justify-content: center;
+    border: 1px solid var(--ui-table-rim);
+    background: color-mix(in srgb, var(--ui-text) 6%, transparent);
+    border-radius: 50%;
+    width: 44px;
+    font-size: 18px;
+  }
+  .preview-back span {
+    display: none;
+  }
+  .preview-header h1 {
+    font-size: 2em;
+  }
+  .dw-preview-dock {
+    max-width: 480px;
+  }
+  .preview-card {
+    flex-direction: column;
+    padding: 1em 1em 1.3em;
+  }
+  .dw-preview-actions,
+  .dw-preview-actions .tt-gold:only-child {
+    width: 100%;
+  }
+  .preview-seat .tt-badge {
+    font-size: 1.4em;
+  }
+}
+
+@container preview (max-width: 359px) {
+  .preview-header h1::before,
+  .preview-header h1::after {
+    display: none;
+  }
+}
+
+@container preview (max-height: 460px) {
+  .preview-layout {
+    padding-block: 6px max(14px, env(safe-area-inset-bottom));
+    font-size: clamp(13px, min(3.94cqw, 4.2cqh), 16px);
+    --gap: clamp(8px, 3.3cqh, 16px);
+  }
+  .preview-header {
+    row-gap: 0;
+  }
+  .preview-header h1 {
+    font-size: 1.85em;
+  }
+  .dw-preview-dock {
+    gap: 0.5em;
+  }
+  .preview-card {
+    padding: 0.72em 0.75em 1em;
+    gap: 0.72em;
+  }
+}
+
+/* Give the map the full remaining height in landscape. The warning list,
+   when present, shrinks and scrolls above the actions. */
+@container preview (min-width: 440px) and (max-height: 460px) and (orientation: landscape) {
+  .preview-layout {
+    grid-template-columns: minmax(0, 1fr) clamp(228px, 35cqw, 320px);
+    grid-template-rows: auto minmax(0, 1fr);
+  }
+  .dw-preview-dock {
+    align-self: center;
+  }
+  .preview-card {
+    flex-direction: column;
+  }
+  .dw-preview-actions,
+  .dw-preview-actions .tt-gold:only-child {
+    width: 100%;
+  }
+  .dw-preview-actions button {
+    font-size: 1.25em;
+  }
+  .dw-preview-actions .tt-gold {
+    width: 44%;
+  }
+  .preview-seat {
+    font-size: 0.95em;
+  }
+  .preview-seat .tt-badge {
+    font-size: 1.25em;
+  }
+}

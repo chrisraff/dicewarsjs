@@ -7,7 +7,7 @@
  * with Self-Play on top. `getAIStrategiesByCategory` filters out entries flagged
  * `hidden` (the #164 roster trim), so this locks the Self-Play/General split,
  * the strongest-first General order, and the hidden filter, and — crucially —
- * keeps it in sync with the `persona`/`hidden` flags in builtInBots.js (the two
+ * keeps it in sync with the `persona`/`hidden` flags in competitiveRoster.js (the two
  * registries list the same bots from different files, so they can drift apart
  * silently otherwise).
  *
@@ -55,7 +55,7 @@ describe('getAIStrategiesByCategory', () => {
     expect(seen.size).toBe(visible.length);
   });
 
-  it('lists the same personas as the `persona` flag in builtInBots.js (no drift)', () => {
+  it('lists the same personas as the `persona` flag in competitiveRoster.js (no drift)', () => {
     const { selfPlay } = getAIStrategiesByCategory();
     const pickerPersonaIds = selfPlay.map(s => s.id).sort();
     const registryPersonaIds = BUILT_IN_BOTS.filter(b => b.persona)
@@ -80,7 +80,7 @@ describe('getAIStrategiesByCategory', () => {
 
   it('pins the intended hidden-flag divergence between the two registries (#167)', () => {
     // Since #167 the flags MEAN different things: aiConfig.hidden = "not offered
-    // in the game-setup picker"; builtInBots.hidden = "not on competitive
+    // in the game-setup picker"; competitiveRoster.js's hidden = "not on competitive
     // surfaces" (Arena/Tournament screens, CLI arena, online tournament).
     // Defensive/Basic are picker-visible but stay off competitive surfaces.
     const configHidden = Object.values(AI_STRATEGIES)

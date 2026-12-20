@@ -17,7 +17,7 @@
  * (AI_STRATEGIES): every id must resolve and must not be picker-hidden, so
  * Custom mode can always reproduce and tweak any preset. A typo'd id fails
  * the test suite at import, not a player's game — the same idiom as
- * builtInBots.js's STRENGTH_ORDER guards (#164).
+ * competitiveRoster.js's STRENGTH_ORDER guards (#164).
  *
  * Future difficulty-tuned bots (the deliberate Standard→Hard strength gap —
  * see #167) land here as a data edit: register the bot, swap an id.

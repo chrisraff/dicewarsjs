@@ -14,10 +14,10 @@ import { DiceRenderer } from '../../src/renderer/DiceRenderer.js';
 describe('DiceRenderer.setDiceDisplayMode', () => {
   const setMode = (stub, mode) => DiceRenderer.prototype.setDiceDisplayMode.call(stub, mode);
 
-  it("stores 'number' verbatim", () => {
+  it.each(['stacks', 'angled', 'face-on', 'number'])('stores %s verbatim', mode => {
     const stub = { _displayMode: 'dice' };
-    setMode(stub, 'number');
-    expect(stub._displayMode).toBe('number');
+    setMode(stub, mode);
+    expect(stub._displayMode).toBe(mode);
   });
 
   it("stores 'dice' verbatim", () => {
@@ -26,7 +26,7 @@ describe('DiceRenderer.setDiceDisplayMode', () => {
     expect(stub._displayMode).toBe('dice');
   });
 
-  it("normalizes any non-'number' value to 'dice'", () => {
+  it('falls back to automatic dice for invalid values', () => {
     for (const bad of ['pips', '', undefined, null, 0, 'NUMBER']) {
       const stub = { _displayMode: 'number' };
       setMode(stub, bad);
@@ -42,7 +42,7 @@ describe('GameRenderer.setDiceDisplayMode', () => {
     _diceDisplayMode: 'dice',
     initialized: true,
     dice: { setDiceDisplayMode: vi.fn(), drawAll: vi.fn() },
-    hexGrid: { _lastState: { meta: 1 } },
+    hexGrid: { _lastState: { meta: 1 }, _geometry: [null, { center: { x: 40, y: 52 } }] },
     ...overrides,
   });
 
@@ -66,7 +66,7 @@ describe('GameRenderer.setDiceDisplayMode', () => {
     setMode(stub, 'number');
     expect(stub._diceDisplayMode).toBe('number');
     expect(stub.dice.setDiceDisplayMode).toHaveBeenCalledWith('number');
-    expect(stub.dice.drawAll).toHaveBeenCalledWith(stub.hexGrid._lastState);
+    expect(stub.dice.drawAll).toHaveBeenCalledWith(stub.hexGrid._lastState, stub.hexGrid._geometry);
   });
 
   it('delegates but skips repaint when there is no current state', () => {

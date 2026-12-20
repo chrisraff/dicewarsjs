@@ -5,7 +5,7 @@
  * picture of each rule so a playtester can skim the modal without reading it
  * end to end.
  *
- * Everything is line art in `currentColor` plus `var(--ui-accent)` for "yours",
+ * Everything is line art in `currentColor` plus `var(--lilac)` for "yours",
  * so the figures re-theme with the rest of the UI instead of carrying baked-in
  * colors (the caller sets the ambient color; see `.dw-rules-fig`). Territories
  * are drawn as flat-top hexes with the dice count written inside — the board's
@@ -52,9 +52,9 @@ function Hex({ cx, cy, mine = false, dice = null, fade = null, dashed = false })
     <g>
       <polygon
         points={hexPoints(cx, cy, HEX_R)}
-        fill={mine ? 'var(--ui-accent)' : 'currentColor'}
+        fill={mine ? 'var(--lilac)' : 'currentColor'}
         fill-opacity={fillOpacity}
-        stroke={dashed ? 'var(--ui-accent)' : 'currentColor'}
+        stroke={dashed ? 'var(--lilac)' : 'currentColor'}
         stroke-width="1.3"
         stroke-opacity="0.75"
         stroke-dasharray={dashed ? '4 3' : undefined}
@@ -64,9 +64,8 @@ function Hex({ cx, cy, mine = false, dice = null, fade = null, dashed = false })
           x={cx}
           y={cy + 4.6}
           text-anchor="middle"
-          font-family="Anton, sans-serif"
           font-size="13"
-          fill={mine ? '#ffffff' : 'currentColor'}
+          fill={mine ? 'var(--ui-table-base)' : 'currentColor'}
         >
           {dice}
         </text>
@@ -172,54 +171,41 @@ export function GoalFigure() {
   );
 }
 
-/** Attack: click yours, then the enemy next door. */
-export function AttackFigure() {
-  const badge = (cx, label) => (
-    <g>
-      <circle
-        cx={cx}
-        cy={19}
-        r="7.5"
-        fill="none"
-        stroke="currentColor"
-        stroke-width="1.2"
-        stroke-opacity="0.75"
-      />
-      <text
-        x={cx}
-        y={22.4}
-        text-anchor="middle"
-        font-family="Roboto, sans-serif"
-        font-size="10"
-        fill="currentColor"
-      >
-        {label}
-      </text>
-    </g>
+/** The same attack runs through the preview, battle and connection figures. */
+function AttackArrow() {
+  return (
+    <path
+      d="M46 21 H86 M78 14 L86 21 L78 28"
+      fill="none"
+      stroke="currentColor"
+      stroke-width="3"
+      stroke-linecap="round"
+      stroke-linejoin="round"
+    />
   );
+}
+
+/** A 3 vs 2 preview with fair dice, as in the example on the card. */
+export function AttackFigure() {
+  const percent = 78;
   return (
     <Figure>
-      {badge(56, '1')}
-      {badge(75.5, '2')}
-      <Hex cx={56} cy={46} mine dice="3" />
-      <Hex cx={75.5} cy={46} dice="2" />
+      <Hex cx={26} cy={21} mine dice="3" />
+      <AttackArrow />
+      <Hex cx={106} cy={21} dice="2" />
+      <text x="66" y="50" text-anchor="middle" font-size="18" fill="currentColor">
+        {percent}%
+      </text>
+      <rect x="16" y="58" width="100" height="8" rx="4" fill="currentColor" fill-opacity="0.25" />
+      <rect x="16" y="58" width={percent} height="8" rx="4" fill="var(--lilac)" />
     </Figure>
   );
 }
 
-/** Battle: both sides roll everything; the bigger total takes it. */
+/** Battle with fair dice. The higher total wins. */
 export function BattleFigure() {
   const label = (x, text) => (
-    <text
-      x={x}
-      y={17}
-      text-anchor="middle"
-      font-family="Roboto, sans-serif"
-      font-size="8.5"
-      letter-spacing="1.4"
-      fill="currentColor"
-      fill-opacity="0.8"
-    >
+    <text x={x} y={17} text-anchor="middle" font-size="10.5" letter-spacing="1" fill="currentColor">
       {text}
     </text>
   );
@@ -228,30 +214,22 @@ export function BattleFigure() {
       x={x}
       y={56}
       text-anchor="middle"
-      font-family="Anton, sans-serif"
       font-size="15"
-      fill={accent ? 'var(--ui-accent)' : 'currentColor'}
+      fill={accent ? 'var(--lilac)' : 'currentColor'}
     >
       {text}
     </text>
   );
   return (
     <Figure>
-      <g style={{ color: 'var(--ui-accent)' }}>
+      <g color="var(--lilac)">
         {label(41, 'YOU')}
         <Die x={16} y={24} face={5} />
         <Die x={33} y={24} face={3} />
         <Die x={50} y={24} face={4} />
       </g>
       {total(41, '12', true)}
-      <text
-        x={74}
-        y={38}
-        text-anchor="middle"
-        font-family="Anton, sans-serif"
-        font-size="17"
-        fill="currentColor"
-      >
+      <text x={74} y={38} text-anchor="middle" font-size="17" fill="currentColor">
         &gt;
       </text>
       {label(99.5, 'THEM')}
@@ -272,34 +250,27 @@ export function ReinforceFigure() {
       <Hex cx={71} cy={32} mine />
       {/* Yours too, but cut off from the group — it adds nothing to the count. */}
       <Hex cx={110} cy={32} mine fade={0.3} />
-      <text
-        x={51.5}
-        y={70}
-        text-anchor="middle"
-        font-family="Anton, sans-serif"
-        font-size="16"
-        fill="var(--ui-accent)"
-      >
+      <text x={51.5} y={70} text-anchor="middle" font-size="16" fill="var(--lilac)">
         +4
       </text>
     </Figure>
   );
 }
 
-/** Tips: a tall stack beats a short one nearly every time. */
+/** A capture would connect the two lands on the left to the isolated one on the right. */
 export function TipsFigure() {
   return (
     <Figure>
-      <Hex cx={42} cy={38} mine dice="8" />
-      <Hex cx={61.5} cy={38} dice="3" />
-      <path
-        d="M86 39 l7 8 l14 -18"
-        fill="none"
-        stroke="var(--ui-accent)"
-        stroke-width="3.2"
-        stroke-linecap="round"
-        stroke-linejoin="round"
-      />
+      <g fill="none" stroke="var(--lilac)" stroke-linecap="round">
+        <path d="M26 32 V50" stroke-width="3" />
+        <path d="M106 38 V50" stroke-width="3" stroke-dasharray="3 5" />
+        <polygon points={hexPoints(106, 21, 18)} stroke-width="2.4" stroke-dasharray="0.6 5.4" />
+      </g>
+      <Hex cx={26} cy={21} mine />
+      <AttackArrow />
+      <Hex cx={106} cy={21} />
+      <Hex cx={26} cy={61} mine />
+      <Hex cx={106} cy={61} mine />
     </Figure>
   );
 }

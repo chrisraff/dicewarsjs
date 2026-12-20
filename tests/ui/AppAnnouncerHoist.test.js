@@ -83,14 +83,9 @@ function renderApp(overrides = {}) {
   return { store, controller };
 }
 
-/* Not [aria-live] alone: TitleScreen carries live regions of its own (the
-   difficulty hint, the luck blurb) on the very screen one of these tests looks
-   at. Not [role="status"] either, though — these three tests are about WHERE the
-   region is mounted and how long the node lives, so keying them to the role
-   would fail all three, with a count assertion for a message, the day someone
-   revised the role. `.sr-only` is what actually separates the announcer from
-   TitleScreen's two: those carry .dw-mode-hint and .dw-luck-hint and are meant
-   to be read. The role is asserted, once, in useAnnouncer.test.js. */
+/* The title also has visible live hints for the setup choices. Identify
+   the session-long announcer by its sr-only class. useAnnouncer.test.js
+   checks the role separately. */
 const regions = () => Array.from(container.querySelectorAll('.sr-only[aria-live]'));
 
 describe('App screen-reader live region placement', () => {

@@ -36,10 +36,11 @@ export const REPLAY_VERSION = 2;
  * `config.handicap` key at all, which `createGame` resolves to null — correct,
  * since v1 predates the handicap.
  *
- * The set gates the two readers that check it: {@link deserializeReplay} and
- * trajectoryExport's `deserializeTrajectory`. It is not a universal gate — the
- * leaderboard viewer hands a parsed JSON file straight to {@link replayToState},
- * never through `deserializeReplay`.
+ * The set gates the readers that check it: {@link deserializeReplay},
+ * trajectoryExport's `deserializeTrajectory`, verifyDailyReplay, and
+ * sharedReplay's `prepareReplay`, through which copied links and published
+ * leaderboard recordings both pass before the viewer opens.
+ * {@link replayToState} itself does not check it.
  */
 export const SUPPORTED_REPLAY_VERSIONS = Object.freeze([1, 2]);
 
@@ -64,6 +65,7 @@ export const SUPPORTED_REPLAY_VERSIONS = Object.freeze([1, 2]);
  * @property {number|null} winner    - Winning player index
  * @property {number}      turnCount - Total turns played
  * @property {string}      timestamp - ISO 8601 creation time
+ * @property {boolean}     [competition] - Use roster icons in the viewer (optional display hint)
  */
 
 /**

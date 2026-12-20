@@ -1,16 +1,10 @@
 // @vitest-environment jsdom
 /**
- * TitleScreen tests
- *
- * Covers the pre-game setup controls: player-count and the new map-size preset
- * selector, the difficulty-mode row (#167, including preset lineups deriving
- * correctly from a truncated store), plus that both START and AI-vs-AI thread
- * the choices into onStart; and the landing page's hierarchy (#182): START the
- * one filled control, the happy-path caption, and the footer link row that
- * took over from the mode rail on this screen; and the luck axis (#179), which
- * lives inside the Custom panel — presets always mean fair dice.
+ * Cover setup and spectator payloads, Custom drafts, saved choices,
+ * accessible navigation and the title screen's reading order.
  */
 
+import { readFileSync } from 'node:fs';
 import { h, render } from 'preact';
 import { act } from 'preact/test-utils';
 import { TitleScreen } from '../../src/ui/TitleScreen.jsx';
@@ -24,7 +18,10 @@ import {
   COLORBLIND_PLAYER_COLORS_CSS,
 } from '../../src/renderer/constants.js';
 import { THEMES } from '../../src/renderer/themes.js';
-import { contrast, surface } from '../helpers/contrast.js';
+import { contrast } from '../helpers/contrast.js';
+import { mockDialogs } from '../helpers/dialog.js';
+
+mockDialogs();
 
 let container;
 
@@ -44,7 +41,7 @@ function renderTitle(props = {}) {
 const sizeBtn = label => container.querySelector(`button[aria-label="${label} map"]`);
 const playerBtn = n => container.querySelector(`button[aria-label="Play with ${n} players"]`);
 const startBtn = () =>
-  [...container.querySelectorAll('button')].find(b => b.textContent === 'START');
+  [...container.querySelectorAll('button')].find(b => b.textContent === 'Preview map');
 const aiBtn = () =>
   [...container.querySelectorAll('button')].find(b => b.textContent === 'AI vs AI');
 const modeBtn = name => container.querySelector(`button[aria-label="${name} difficulty"]`);
@@ -52,6 +49,9 @@ const luckBtn = name => container.querySelector(`button[aria-label="Luck: ${name
 const luckGroup = () => container.querySelector('[role="group"][aria-label="Your luck"]');
 /** The luck row lives inside the Custom panel: open it before querying the rungs. */
 const openCustom = () => act(() => modeBtn('Custom').click());
+const customDialog = () => container.querySelector('dialog[aria-label="Custom game"][open]');
+const applyCustom = () => act(() => customDialog().querySelector('.home-primary').click());
+
 /*
  * Slots are labelled by player color now; `n` stays the 1-indexed player number.
  * Assumes the default palette — color-blind-mode tests query by name directly.
@@ -61,23 +61,7 @@ const slotSelect = n => {
   return container.querySelector(`select[aria-label="Bot for ${colorName} player"]`);
 };
 
-/*
- * The slot swatch is a bare <span> with no test hook; identify it by its
- * fixed 14×14 inline dimensions (see STYLE.swatch in TitleScreen.jsx).
- */
-const slotSwatches = () =>
-  [...container.querySelectorAll('span')].filter(
-    s => s.style.width === '14px' && s.style.height === '14px'
-  );
-
-/*
- * jsdom's CSSOM normalizes a hex `background` to the `rgb(r, g, b)` form, so
- * compare swatch fills against the converted palette value.
- */
-const cssHexToRgb = hex => {
-  const n = parseInt(hex.slice(1), 16);
-  return `rgb(${(n >> 16) & 255}, ${(n >> 8) & 255}, ${n & 255})`;
-};
+const slotBadges = () => [...container.querySelectorAll('.custom-seat .tt-badge')];
 
 /** Set a native <select> value and fire the change event Preact listens for. */
 function chooseBot(playerNumber, aiId) {
@@ -104,6 +88,26 @@ describe('TitleScreen', () => {
     expect(sizeBtn('Large')).toBeTruthy();
   });
 
+  it.each([
+    ['Small', 4],
+    ['Medium', 9],
+    ['Large', 15],
+  ])('joins the %s map tiles along full hexagon edges', (size, count) => {
+    renderTitle();
+    const tiles = sizeBtn(size).querySelectorAll('polygon');
+    expect(tiles).toHaveLength(count);
+
+    // Adjacent hexagons trace the same side in opposite directions.
+    const edges = new Set();
+    for (const tile of tiles) {
+      const points = tile.getAttribute('points').split(' ');
+      expect(points).toHaveLength(6);
+      const sides = points.map((point, i) => [point, points.at(i - 1)]);
+      if (edges.size) expect(sides.some(([a, b]) => edges.has(`${b} ${a}`))).toBe(true);
+      for (const [a, b] of sides) edges.add(`${a} ${b}`);
+    }
+  });
+
   it('defaults to the Medium preset selected', () => {
     renderTitle();
     expect(sizeBtn('Medium').getAttribute('aria-pressed')).toBe('true');
@@ -118,7 +122,17 @@ describe('TitleScreen', () => {
     expect(sizeBtn('Medium').getAttribute('aria-pressed')).toBe('false');
   });
 
-  it('passes the default map size to onStart via START', () => {
+  it('recovers a removed map preset without losing the rest of the setup', () => {
+    const store = createGameStore({ config: { playerCount: 4, mapSize: 'obsolete' } });
+    const { onStart } = renderTitle({ store });
+    expect(sizeBtn('Medium').getAttribute('aria-pressed')).toBe('true');
+    act(() => startBtn().click());
+    expect(onStart).toHaveBeenCalledWith(
+      expect.objectContaining({ mapSize: 'medium', playerCount: 4 })
+    );
+  });
+
+  it('passes the default map size to onStart via Preview map', () => {
     const { onStart } = renderTitle();
     act(() => startBtn().click());
     expect(onStart).toHaveBeenCalledWith(
@@ -126,7 +140,7 @@ describe('TitleScreen', () => {
     );
   });
 
-  it('passes the chosen map size to onStart via START', () => {
+  it('passes the chosen map size to onStart via Preview map', () => {
     const { onStart } = renderTitle();
     act(() => sizeBtn('Small').click());
     act(() => startBtn().click());
@@ -146,7 +160,7 @@ describe('TitleScreen', () => {
 
   describe('seeding from the persisted config (#180)', () => {
     it('restores the player count and map size the player last chose', () => {
-      // What the store holds after a START that was backed out of on the map preview.
+      // What the store holds after a Preview map that was backed out of on the map preview.
       const store = createGameStore({
         config: {
           playerCount: 4,
@@ -182,7 +196,7 @@ describe('TitleScreen', () => {
     });
   });
 
-  // An alert, not just a div: the mount focus (#189) lands on START below the
+  // Mount focus (#189) lands on Preview map below the
   // banner, so the message has to announce itself rather than wait to be found.
   it('renders an error banner, as an alert, when error prop is set', () => {
     renderTitle({ error: 'Map generation failed' });
@@ -191,17 +205,84 @@ describe('TitleScreen', () => {
     expect(banner.textContent).toContain('Map generation failed');
   });
 
+  describe('Custom game dialog', () => {
+    it('edits a draft until Apply, preserving the previously applied lineup on close', () => {
+      const { onStart } = renderTitle();
+      openCustom();
+      expect(modeBtn('Custom').getAttribute('aria-haspopup')).toBe('dialog');
+      expect(customDialog()).toBeTruthy();
+      chooseBot(2, 'ai_lookahead');
+      act(() => luckBtn('Lucky').click());
+      expect(modeBtn('Standard').getAttribute('aria-pressed')).toBe('true');
+      applyCustom();
+      expect(customDialog()).toBeNull();
+      expect(modeBtn('Custom').getAttribute('aria-pressed')).toBe('true');
+
+      openCustom();
+      chooseBot(2, 'ai_strategist');
+      act(() => luckBtn('Very lucky').click());
+      act(() => customDialog().querySelector('[aria-label="Close Custom game"]').click());
+      expect(customDialog()).toBeNull();
+      expect(onStart).not.toHaveBeenCalled();
+      act(() => startBtn().click());
+      const [setup] = onStart.mock.calls[0];
+      expect(setup).toMatchObject({ difficulty: 'custom', luck: 1 });
+      expect(setup.aiAssignments[1]).toBe('ai_lookahead');
+    });
+
+    it.each(['cancel', 'click'])('discards draft edits on dialog %s', type => {
+      const { onStart } = renderTitle();
+      act(() => modeBtn('Easy').click());
+      openCustom();
+      chooseBot(2, 'ai_conqueror');
+      act(() => luckBtn('Lucky').click());
+      const event = new Event(type, { cancelable: true });
+      act(() => customDialog().dispatchEvent(event));
+      expect(customDialog()).toBeNull();
+      expect(modeBtn('Easy').getAttribute('aria-pressed')).toBe('true');
+      act(() => startBtn().click());
+      expect(onStart).toHaveBeenCalledWith(
+        expect.objectContaining({
+          difficulty: 'easy',
+          luck: 0,
+          aiAssignments: lineupForMode('easy', 7),
+        })
+      );
+    });
+
+    it('fills newly added seats from the selected preset before editing it', () => {
+      const store = createGameStore({
+        config: { difficulty: 'hard', playerCount: 2, aiAssignments: lineupForMode('hard', 2) },
+      });
+      const { onStart } = renderTitle({ store });
+      act(() => playerBtn(4).click());
+      openCustom();
+      expect(slotSelect(3).value).toBe('ai_blitz');
+      expect(slotSelect(4).value).toBe('ai_survivor');
+      chooseBot(2, 'ai_lookahead');
+      applyCustom();
+      act(() => startBtn().click());
+      expect(onStart.mock.calls[0][0].aiAssignments).toEqual([
+        null,
+        'ai_lookahead',
+        'ai_blitz',
+        'ai_survivor',
+      ]);
+      expect(DIFFICULTY_MODES.hard.lineup[1]).toBe('ai_conqueror');
+    });
+  });
+
   describe('per-slot bot picker', () => {
     it('hides the slot controls until the Custom difficulty is selected (#167)', () => {
       renderTitle();
       expect(slotSelect(2)).toBeNull();
-      act(() => modeBtn('Custom').click());
+      openCustom();
       expect(slotSelect(2)).not.toBeNull();
     });
 
     it('shows one bot dropdown per AI slot, with slot 0 marked as the human', () => {
       renderTitle();
-      act(() => modeBtn('Custom').click());
+      openCustom();
       // 7 players → slot 0 is "You", slots 1..6 are dropdowns.
       expect(container.querySelectorAll('select')).toHaveLength(6);
       expect(container.textContent).toContain('You (human)');
@@ -209,22 +290,24 @@ describe('TitleScreen', () => {
 
     it('labels each slot with its in-game color name and a swatch', () => {
       renderTitle();
-      act(() => modeBtn('Custom').click());
+      openCustom();
       // Default palette names for the first slots (human slot 0 + AI slots).
       expect(container.textContent).toContain('Lavender'); // slot 0
-      expect(container.textContent).toContain('Lime'); // slot 1
-      expect(container.textContent).toContain('Green'); // slot 2
+      expect(container.textContent).toContain('Coral'); // slot 1
+      expect(container.textContent).toContain('Amber'); // slot 2
       // One swatch per visible slot (7 players → 7 swatches).
-      expect(slotSwatches()).toHaveLength(7);
+      expect(slotBadges()).toHaveLength(7);
       // Swatch fill matches the in-game player palette, by slot index.
-      expect(slotSwatches()[0].style.background).toBe(cssHexToRgb(PLAYER_COLORS_CSS[0]));
+      expect(slotBadges()[0].style.getPropertyValue('--seat')).toBe(PLAYER_COLORS_CSS[0]);
     });
 
     it('resizes the slot list when the player count changes', () => {
       renderTitle();
-      act(() => modeBtn('Custom').click());
+      openCustom();
       expect(container.querySelectorAll('select')).toHaveLength(6);
+      applyCustom();
       act(() => playerBtn(3).click());
+      openCustom();
       // 3 players → slot 0 human + 2 dropdowns.
       expect(container.querySelectorAll('select')).toHaveLength(2);
     });
@@ -240,9 +323,10 @@ describe('TitleScreen', () => {
 
     it('threads chosen bots — including duplicates — into onStart', () => {
       const { onStart } = renderTitle();
-      act(() => modeBtn('Custom').click());
+      openCustom();
       chooseBot(2, 'ai_strategist');
       chooseBot(3, 'ai_strategist');
+      applyCustom();
       act(() => startBtn().click());
       const { aiAssignments } = onStart.mock.calls[0][0];
       expect(aiAssignments[0]).toBeNull();
@@ -252,8 +336,9 @@ describe('TitleScreen', () => {
 
     it('carries the chosen lineup through the AI-vs-AI path too', () => {
       const { onStart } = renderTitle();
-      act(() => modeBtn('Custom').click());
+      openCustom();
       chooseBot(2, 'ai_lookahead');
+      applyCustom();
       act(() => aiBtn().click());
       const { spectator, aiAssignments } = onStart.mock.calls[0][0];
       expect(spectator).toBe(true);
@@ -262,7 +347,7 @@ describe('TitleScreen', () => {
 
     it('groups bots into Self-Play, General, then Community sections (in that order)', () => {
       renderTitle();
-      act(() => modeBtn('Custom').click());
+      openCustom();
       const select = slotSelect(2);
 
       // The learned personas lead, then the hand-written heuristics, then community bots.
@@ -300,8 +385,9 @@ describe('TitleScreen', () => {
 
     it('threads a chosen community bot (namespaced id) into onStart', () => {
       const { onStart } = renderTitle();
-      act(() => modeBtn('Custom').click());
+      openCustom();
       chooseBot(2, 'community:bigintersmind/connector');
+      applyCustom();
       act(() => startBtn().click());
       const { aiAssignments } = onStart.mock.calls[0][0];
       expect(aiAssignments[1]).toBe('community:bigintersmind/connector');
@@ -345,7 +431,7 @@ describe('TitleScreen', () => {
     it('seeds Custom from the last-selected preset (Hard → Custom)', () => {
       renderTitle();
       act(() => modeBtn('Hard').click());
-      act(() => modeBtn('Custom').click());
+      openCustom();
       // Slot 1 (player 2) shows Hard's first opponent, ready to tweak.
       expect(slotSelect(2).value).toBe('ai_conqueror');
       expect(slotSelect(3).value).toBe('ai_blitz');
@@ -353,8 +439,9 @@ describe('TitleScreen', () => {
 
     it('sends hand-edited lineups as custom difficulty', () => {
       const { onStart } = renderTitle();
-      act(() => modeBtn('Custom').click());
+      openCustom();
       chooseBot(2, 'ai_lookahead');
+      applyCustom();
       act(() => startBtn().click());
       expect(onStart).toHaveBeenCalledWith(expect.objectContaining({ difficulty: 'custom' }));
       expect(onStart.mock.calls[0][0].aiAssignments[1]).toBe('ai_lookahead');
@@ -401,17 +488,18 @@ describe('TitleScreen', () => {
 
     it('discards hand edits when a preset is clicked (Custom → edit → Easy → Custom)', () => {
       renderTitle();
-      act(() => modeBtn('Custom').click());
+      openCustom();
       chooseBot(2, 'ai_lookahead');
+      applyCustom();
       act(() => modeBtn('Easy').click());
-      act(() => modeBtn('Custom').click());
+      openCustom();
       // Re-entering Custom seeds from the pressed preset, not the stale edit.
       expect(slotSelect(2).value).toBe('ai_example');
     });
 
     it('derives a preset lineup even when the store holds a truncated one (#167)', () => {
       // A finished 3-player game persists a 3-slot lineup; a fresh 7-player
-      // START on the still-pressed preset must send the full preset slice,
+      // Preview map on the still-pressed preset must send the full preset slice,
       // not the truncated array padded with defaults under the same label.
       const store = createGameStore({
         config: {
@@ -434,7 +522,7 @@ describe('TitleScreen', () => {
       );
     });
 
-    it("mounts with the per-slot panel open when the store persisted difficulty 'custom'", () => {
+    it("restores the lineup on demand when the store persisted difficulty 'custom'", () => {
       const store = createGameStore({
         config: {
           playerCount: 7,
@@ -445,12 +533,14 @@ describe('TitleScreen', () => {
       });
       renderTitle({ store });
       expect(modeBtn('Custom').getAttribute('aria-pressed')).toBe('true');
-      expect(slotSelect(2)).not.toBeNull();
+      expect(customDialog()).toBeNull();
+      openCustom();
+      expect(slotSelect(2).value).toBe('ai_conqueror');
     });
 
     it('pads Custom slots beyond a truncated store lineup with ai_default', () => {
       // A previous 3-player Custom game persisted a 3-slot lineup; a fresh
-      // 7-player START in Custom must pad the unseeded slots, never send
+      // 7-player Preview map in Custom must pad the unseeded slots, never send
       // undefined entries (each would read as another human seat).
       const store = createGameStore({
         config: {
@@ -484,22 +574,9 @@ describe('TitleScreen', () => {
 
       openCustom();
       expect(luckGroup()).not.toBeNull();
-      // Inside the panel box alongside the per-slot picker — but NOT inside
-      // the picker's scrolling list, or at 6+ players the row would sit past
-      // the fold of a 30vh box with nothing to say it's there. The scroller is
-      // the innermost ancestor of a slot select with an overflow-y rule (the
-      // page container scrolls too).
-      const scroller = [...container.querySelectorAll('div')]
-        .filter(div => div.style.overflowY === 'auto' && div.contains(slotSelect(2)))
-        .at(-1);
-      expect(scroller).toBeTruthy();
-      expect(scroller.contains(luckGroup())).toBe(false);
-      expect(scroller.parentElement.contains(luckGroup())).toBe(true);
-      expect(scroller.parentElement.classList.contains('dw-panel')).toBe(false);
-      // ...and labelled by the same eyebrow idiom as the other option rows.
-      const eyebrow = luckGroup().previousElementSibling;
-      expect(eyebrow.textContent).toBe('Your luck');
-      expect(eyebrow.classList.contains('dw-eyebrow')).toBe(true);
+      expect(customDialog().contains(luckGroup())).toBe(true);
+      expect(customDialog().contains(slotSelect(2))).toBe(true);
+      expect(luckGroup().previousElementSibling.textContent).toBe('Your luck');
     });
 
     // Derived from the ladder, so a new rung is covered without editing this test.
@@ -549,10 +626,11 @@ describe('TitleScreen', () => {
       expect(onStart).toHaveBeenCalledWith(expect.objectContaining({ luck: 0 }));
     });
 
-    it('threads the chosen rung into onStart via START', () => {
+    it('threads the chosen rung into onStart via Preview map', () => {
       const { onStart } = renderTitle();
       openCustom();
       act(() => luckBtn('Very lucky').click());
+      applyCustom();
       act(() => startBtn().click());
       expect(onStart).toHaveBeenCalledWith(
         expect.objectContaining({ luck: 2, difficulty: 'custom', spectator: false })
@@ -565,6 +643,7 @@ describe('TitleScreen', () => {
       const { onStart } = renderTitle();
       openCustom();
       act(() => luckBtn('Lucky').click());
+      applyCustom();
       act(() => aiBtn().click());
       expect(onStart).toHaveBeenCalledWith(expect.objectContaining({ luck: 1, spectator: true }));
     });
@@ -579,6 +658,7 @@ describe('TitleScreen', () => {
       const { onStart } = renderTitle();
       openCustom();
       act(() => luckBtn('Very lucky').click());
+      applyCustom();
 
       act(() => modeBtn('Hard').click());
       expect(luckGroup()).toBeNull();
@@ -596,6 +676,7 @@ describe('TitleScreen', () => {
       renderTitle();
       openCustom();
       act(() => luckBtn('Lucky').click());
+      applyCustom();
       openCustom();
       expect(luckBtn('Lucky').getAttribute('aria-pressed')).toBe('true');
     });
@@ -606,8 +687,9 @@ describe('TitleScreen', () => {
       chooseBot(2, 'ai_lookahead');
       act(() => luckBtn('Very lucky').click());
 
-      expect(modeBtn('Custom').getAttribute('aria-pressed')).toBe('true');
       expect(slotSelect(2).value).toBe('ai_lookahead');
+      applyCustom();
+      expect(modeBtn('Custom').getAttribute('aria-pressed')).toBe('true');
       act(() => startBtn().click());
       const payload = onStart.mock.calls[0][0];
       expect(payload).toMatchObject({ luck: 2, difficulty: 'custom' });
@@ -620,10 +702,12 @@ describe('TitleScreen', () => {
       });
       const { onStart } = renderTitle({ store });
 
-      // Custom is already open, with the rung pressed.
+      expect(container.querySelector('#home-modes-hint').textContent).toBe('Very lucky');
+      openCustom();
       expect(luckBtn('Very lucky').getAttribute('aria-pressed')).toBe('true');
       expect(luckBtn('Normal').getAttribute('aria-pressed')).toBe('false');
 
+      applyCustom();
       act(() => startBtn().click());
       expect(onStart).toHaveBeenCalledWith(expect.objectContaining({ luck: 2 }));
     });
@@ -660,44 +744,38 @@ describe('TitleScreen', () => {
       warnSpy.mockRestore();
     });
 
-    /*
-     * The presets hide the row, so a one-line hint under Difficulty is the only
-     * thing on the page that says luck exists — and, because it is always
-     * mounted and its text swaps, the only live region still standing when a
-     * preset click unmounts the luck row's own.
-     */
-    it('says where luck lives under the Difficulty row, swapping with the mode', () => {
+    it('announces the applied luck and the return to fair dice on the Difficulty row', () => {
       renderTitle();
-      const hint = container.querySelector('#dw-mode-hint');
+      const hint = container.querySelector('#home-modes-hint');
       expect(hint.getAttribute('aria-live')).toBe('polite');
-      expect(
-        container
-          .querySelector('[role="group"][aria-label="Difficulty"]')
-          .getAttribute('aria-describedby')
-      ).toBe('dw-mode-hint');
-      expect(hint.textContent).toMatch(/fair dice/i);
-      expect(hint.textContent).toMatch(/Custom/);
+      expect(modeBtn('Hard').closest('[role="group"]').getAttribute('aria-describedby')).toBe(
+        hint.id
+      );
+      expect(hint.textContent).toBe('Fair dice');
 
       openCustom();
-      expect(container.querySelector('#dw-mode-hint')).toBe(hint);
-      expect(hint.textContent).toMatch(/luck below/i);
+      act(() => luckBtn('Lucky').click());
+      expect(hint.textContent).toBe('Fair dice');
+      applyCustom();
+      expect(hint.textContent).toBe('Lucky');
 
       act(() => modeBtn('Hard').click());
-      expect(container.querySelector('#dw-mode-hint')).toBe(hint);
-      expect(hint.textContent).toMatch(/fair dice/i);
+      expect(container.querySelector('#home-modes-hint')).toBe(hint);
+      expect(hint.textContent).toBe('Fair dice');
     });
 
     it('falls back to Normal when the config carries no rung', () => {
       const { onStart } = renderTitle({ store: createGameStore({ config: {} }) });
       openCustom();
       expect(luckBtn('Normal').getAttribute('aria-pressed')).toBe('true');
+      applyCustom();
       act(() => startBtn().click());
       expect(onStart).toHaveBeenCalledWith(expect.objectContaining({ luck: 0 }));
     });
 
     /*
      * A stored rung that is no longer on the ladder would render a row with
-     * nothing pressed and no blurb, and START would hand the controller a value
+     * nothing pressed and no blurb, and Preview map would hand the controller a value
      * luckToHandicap throws on. Fall back to Normal, and say which value was
      * discarded — a stale rung is a bug worth seeing.
      */
@@ -706,30 +784,23 @@ describe('TitleScreen', () => {
       const { onStart } = renderTitle({
         store: createGameStore({ config: { difficulty: 'custom', luck: 5 } }),
       });
+      openCustom();
 
       expect(luckBtn('Normal').getAttribute('aria-pressed')).toBe('true');
       expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining('5'));
 
+      applyCustom();
       act(() => startBtn().click());
       expect(onStart).toHaveBeenCalledWith(expect.objectContaining({ luck: DEFAULT_LUCK }));
       warnSpy.mockRestore();
     });
 
-    /*
-     * Reading/tab order inside the panel: the per-slot picker first (who
-     * plays), then the luck row (how the dice roll), and START after the
-     * panel closes.
-     */
-    it('sits after the last slot row in the Custom panel, before START', () => {
+    it('puts luck first, then the bot slots and Apply, in reading order', () => {
       renderTitle();
       openCustom();
-
-      const lastSlot = slotSelect(7);
-      expect(lastSlot).not.toBeNull();
-
       const follows = (a, b) => a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING;
-      expect(follows(lastSlot, luckGroup())).toBeTruthy();
-      expect(follows(luckGroup(), startBtn())).toBeTruthy();
+      expect(follows(luckGroup(), slotSelect(2))).toBeTruthy();
+      expect(follows(slotSelect(7), customDialog().querySelector('.home-primary'))).toBeTruthy();
     });
 
     // The group's aria-describedby is only announced on entry; the live region
@@ -746,7 +817,7 @@ describe('TitleScreen', () => {
 
     it('labels slots with the Wong palette names when color-blind mode is on', () => {
       renderTitle({ store: cbStore() });
-      act(() => modeBtn('Custom').click());
+      openCustom();
       // index 0 → 'Blue' (Wong) instead of 'Lavender' (default).
       expect(container.textContent).toContain('Blue');
       expect(container.textContent).not.toContain('Lavender');
@@ -754,29 +825,31 @@ describe('TitleScreen', () => {
 
     it('keys the slot dropdown aria-label off the color-blind color name', () => {
       renderTitle({ store: cbStore() });
-      act(() => modeBtn('Custom').click());
-      // index 2 → 'Teal' (Wong) instead of 'Green' (default).
+      openCustom();
+      // index 2 → 'Teal' (Wong) instead of 'Amber' (default).
       expect(container.querySelector('select[aria-label="Bot for Teal player"]')).toBeTruthy();
-      expect(container.querySelector('select[aria-label="Bot for Green player"]')).toBeNull();
+      expect(container.querySelector('select[aria-label="Bot for Amber player"]')).toBeNull();
     });
 
     it('paints the swatches from the Wong palette in color-blind mode', () => {
       renderTitle({ store: cbStore() });
-      act(() => modeBtn('Custom').click());
-      expect(slotSwatches()[0].style.background).toBe(cssHexToRgb(COLORBLIND_PLAYER_COLORS_CSS[0]));
+      openCustom();
+      expect(slotBadges()[0].style.getPropertyValue('--seat')).toBe(
+        COLORBLIND_PLAYER_COLORS_CSS[0]
+      );
     });
 
     it('updates slot labels reactively when color-blind mode is toggled', () => {
       const { store } = renderTitle();
-      act(() => modeBtn('Custom').click());
-      // Default palette initially: slot 2 is 'Green'.
-      expect(container.querySelector('select[aria-label="Bot for Green player"]')).toBeTruthy();
+      openCustom();
+      // Default palette initially: slot 2 is 'Amber'.
+      expect(container.querySelector('select[aria-label="Bot for Amber player"]')).toBeTruthy();
       // Flip the preference; the panel re-renders from the store subscription.
       act(() =>
         store.setState({ preferences: { ...store.getState().preferences, colorBlindMode: true } })
       );
       expect(container.querySelector('select[aria-label="Bot for Teal player"]')).toBeTruthy();
-      expect(container.querySelector('select[aria-label="Bot for Green player"]')).toBeNull();
+      expect(container.querySelector('select[aria-label="Bot for Amber player"]')).toBeNull();
     });
   });
 
@@ -790,14 +863,11 @@ describe('TitleScreen', () => {
     const footerNav = () => container.querySelector('nav[aria-label="More game modes"]');
     const footLinks = () => [...container.querySelectorAll('.dw-footlink')];
 
-    it('makes START the only filled button — AI vs AI is a bare text link beside it', () => {
+    it('makes Preview map the primary action and keeps AI vs AI in the footer', () => {
       renderTitle();
-      const filled = [...container.querySelectorAll('.dw-btn')];
-      expect(filled.map(b => b.textContent)).toEqual(['START']);
-      expect(aiBtn().classList.contains('dw-opt')).toBe(true);
-      expect(aiBtn().classList.contains('dw-btn')).toBe(false);
-      // Still a real button in the same row: it shares START's parent.
-      expect(aiBtn().parentElement).toBe(startBtn().parentElement);
+      expect([...container.querySelectorAll('.home-primary')]).toEqual([startBtn()]);
+      expect(aiBtn().closest('footer')).toBeTruthy();
+      expect(startBtn().closest('section').querySelector('h2').textContent).toBe('New game');
     });
 
     // The bare label doesn't say what the link does; the aria-label spells it
@@ -807,26 +877,36 @@ describe('TitleScreen', () => {
       expect(aiBtn().getAttribute('aria-label')).toMatch(/^AI vs AI/);
     });
 
-    // Selected by class, not by position: `.dw-hint` is the hook the ≤760px
-    // rule centers the caption with, so pinning it keeps that rule wired up.
-    it('names the happy path in one caption right above the START row', () => {
+    it('describes the current player count and map limit as the choices change', () => {
       renderTitle();
-      const caption = container.querySelector('.dw-hint');
-      expect(caption.textContent).toBe('Pick your players, map and difficulty, then START.');
-      expect(
-        caption.compareDocumentPosition(startBtn()) & Node.DOCUMENT_POSITION_FOLLOWING
-      ).toBeTruthy();
+      const hintFor = button =>
+        document.getElementById(button.closest('[role="group"]').getAttribute('aria-describedby'));
+      const players = hintFor(playerBtn(2));
+      const mapSize = hintFor(sizeBtn('Small'));
+      expect(players.textContent).toBe('You + 6 bots');
+      expect(mapSize.textContent).toBe('Up to 32 territories');
+      act(() => playerBtn(2).click());
+      act(() => sizeBtn('Small').click());
+      expect(players.textContent).toBe('You + 1 bot');
+      expect(mapSize.textContent).toBe('Up to 20 territories');
+      act(() => sizeBtn('Large').click());
+      expect(mapSize.textContent).toBe('Up to 48 territories');
     });
 
-    it('labels the player-count group with an eyebrow like map size and difficulty', () => {
+    it('labels every group and gives each a single active choice', () => {
       renderTitle();
-      const groupLabel = label => container.querySelector(`[role="group"][aria-label="${label}"]`);
-      ['Players', 'Map size', 'Difficulty'].forEach(label => {
-        const prev = groupLabel(label).previousElementSibling;
-        expect(prev.textContent).toBe(label);
-        // Same reason as the caption: `.dw-eyebrow` feeds the ≤760px centering rule.
-        expect(prev.classList.contains('dw-eyebrow')).toBe(true);
-      });
+      const groups = [...container.querySelectorAll('[role="group"]')];
+      expect(groups.map(group => group.getAttribute('aria-label'))).toEqual([
+        'Players',
+        'Map size',
+        'Difficulty',
+      ]);
+      for (const group of groups) {
+        expect(group.previousElementSibling.querySelector('b').textContent).toBe(
+          group.getAttribute('aria-label')
+        );
+        expect(group.querySelectorAll('[aria-pressed="true"]')).toHaveLength(1);
+      }
     });
 
     it('offers Arena, Tournament and Leaderboard in a footer row, in rail order', () => {
@@ -846,9 +926,9 @@ describe('TitleScreen', () => {
       ]);
     });
 
-    // The scan path IS the tab path: every setup control and START come
+    // The scan path IS the tab path: every setup control and Preview map come
     // before the bot-author screens, which sit in the page footer.
-    it('places the footer row after START, in the page footer', () => {
+    it('places the footer row after Preview map, in the page footer', () => {
       renderTitle({ onNavigate: vi.fn() });
       const first = footLinks()[0];
       expect(
@@ -860,12 +940,10 @@ describe('TitleScreen', () => {
       expect(footerNav().closest('footer')).toBeTruthy();
     });
 
-    // The link row is the footer's only content, so without it there is no
-    // (empty) footer landmark either.
-    it('leaves the footer out of an isolated render with no onNavigate', () => {
+    it('keeps AI vs AI available in an isolated render with no onNavigate', () => {
       renderTitle();
       expect(footerNav()).toBeNull();
-      expect(container.querySelector('footer')).toBeNull();
+      expect(aiBtn().closest('footer')).toBeTruthy();
     });
 
     // The original game's copyright line (and the repo link that rode it,
@@ -880,34 +958,29 @@ describe('TitleScreen', () => {
     });
   });
 
-  /*
-   * "How to play": the rules reference reachable from the landing page. Same
-   * bare-text weight as AI vs AI — playtesters need the rules more than the bot
-   * show, but neither may take the eye off START, the page's one filled control.
-   */
   describe('how to play link', () => {
-    const rulesBtn = () =>
-      container.querySelector('button[aria-label="How to play: the rules in one card"]');
+    const rulesBtn = () => container.querySelector('button[aria-label="How to play"]');
 
     it('reports its clicks and starts nothing', () => {
       const onRules = vi.fn();
       const { onStart } = renderTitle({ onRules });
 
       const button = rulesBtn();
-      expect(button.textContent.trim()).toBe('HOW TO PLAY');
-      expect(button.className).toBe('dw-opt');
+      expect(button.textContent.trim()).toBe('How to play');
       // Opens with the visible text, so label-in-name (WCAG 2.5.3) holds.
       expect(button.getAttribute('aria-label')).toMatch(/^How to play/);
-      expect(button.parentElement).toBe(startBtn().parentElement);
+      expect(button.closest('header')).toBeTruthy();
 
       act(() => button.click());
       expect(onRules).toHaveBeenCalledTimes(1);
       expect(onStart).not.toHaveBeenCalled();
     });
 
-    it('leaves START the only filled control', () => {
+    it('leaves Preview map the only primary control', () => {
       renderTitle({ onRules: vi.fn() });
-      expect([...container.querySelectorAll('.dw-btn')].map(b => b.textContent)).toEqual(['START']);
+      expect([...container.querySelectorAll('.home-primary')].map(b => b.textContent)).toEqual([
+        'Preview map',
+      ]);
     });
 
     it('is left out of an isolated render with no onRules', () => {
@@ -923,7 +996,7 @@ describe('TitleScreen', () => {
    * to <body>.
    */
   describe('route-change focus (#189)', () => {
-    it('moves focus onto START when it mounts', () => {
+    it('moves focus onto Preview map when it mounts', () => {
       renderTitle();
       expect(document.activeElement).toBe(startBtn());
     });
@@ -945,14 +1018,7 @@ describe('TitleScreen', () => {
   });
 });
 
-/*
- * The landing page's outline. The screen's name is drawn — the wordmark SVG is
- * an image with a label, not a heading — so without an h1 of its own the page
- * opened on whatever the Daily Conquest card used, and a reader jumping by
- * heading found a sub-offer before the game. Hidden rather than drawn: the
- * wordmark already IS the title in ink, and a second visible one would be
- * clutter.
- */
+/** Heading navigation should start with the game before the setup and daily tile. */
 describe('heading hierarchy (#211)', () => {
   it('carries one visually hidden h1 naming the game', () => {
     renderTitle();
@@ -962,11 +1028,13 @@ describe('heading hierarchy (#211)', () => {
     expect(headings[0].className).toContain('sr-only');
   });
 
-  /* The card's own headline is a level below it, not a competing h1. */
   it('leaves the daily card an h2 under it', () => {
     renderTitle({ onDaily: vi.fn() });
     expect(container.querySelector('h1').textContent).toBe('Dice Wars');
-    expect(container.querySelector('h2').textContent).toBe('DAILY CONQUEST');
+    expect([...container.querySelectorAll('h2')].map(heading => heading.textContent)).toEqual([
+      'New game',
+      'Daily Conquest',
+    ]);
   });
 });
 
@@ -987,12 +1055,17 @@ describe('slot swatch hairline (#220)', () => {
   it('draws the swatch hairline in the border token', () => {
     renderTitle();
     openCustom();
-    expect(slotSwatches()[0].style.border).toBe('1px solid var(--ui-border)');
+    expect(slotBadges()[0].querySelector('svg')).toBeTruthy();
+    const css = readFileSync('src/ui/home.css', 'utf8');
+    expect(css).toMatch(
+      /\.custom-seat \.tt-badge\s*\{[^}]*border: 1px solid var\(--ui-border-strong\)/
+    );
   });
 
   it.each(['dark', 'light'])('leaves the %s hairline visible against the panel', name => {
     const theme = THEMES[name];
-    const panel = surface(theme.bodyBg, theme.uiOverlayBg);
-    expect(contrast(theme.uiBorder, panel)).toBeGreaterThan(2);
+    for (const panel of [theme.uiTableSurface, theme.uiTableBase]) {
+      expect(contrast(theme.uiBorderStrong, panel)).toBeGreaterThan(2);
+    }
   });
 });

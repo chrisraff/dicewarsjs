@@ -1,0 +1,338 @@
+.bot-setup {
+  display: grid;
+  grid-template-columns: minmax(0, 1.4fr) minmax(0, 1fr);
+  gap: var(--gutter);
+  width: min(100%, 56em);
+  margin-inline: auto;
+}
+.bot-field {
+  min-width: 0;
+  border: 0;
+}
+.bot-picker,
+.bot-config,
+.match-results {
+  display: flex;
+  flex-direction: column;
+  gap: 1.12em;
+  padding: var(--pad);
+}
+.bot-picker {
+  height: 100%;
+}
+.bot-heading,
+.bot-entry,
+.bot-check,
+.bot-summary,
+.match-results h2,
+.match-actions {
+  display: flex;
+  align-items: center;
+  gap: 0.5em;
+}
+.bot-heading {
+  justify-content: space-between;
+}
+.bot-heading span {
+  color: var(--lilac);
+  font-size: 0.9em;
+  font-weight: 900;
+}
+.bot-groups {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0.9em;
+}
+.bot-setup .tt-label {
+  font-size: 0.78em;
+  margin-bottom: 0.68em;
+}
+.bot-entry {
+  font: 850 1em/1.2 var(--copy);
+  width: 100%;
+  min-height: max(44px, 3.1em);
+  color: var(--sub);
+  border: 1px solid var(--line);
+  border-radius: 0.84em;
+  background: color-mix(in srgb, var(--ui-table-base) 80%, transparent);
+  padding: 0.4em 0.68em 0.4em 0.47em;
+  cursor: pointer;
+  touch-action: manipulation;
+}
+.bot-entry + .bot-entry {
+  margin-top: 0.5em;
+}
+.bot-entry[aria-pressed='true'] {
+  background: color-mix(in srgb, var(--lilac) 9%, transparent);
+  color: var(--ui-text);
+  border-color: var(--control);
+  box-shadow:
+    inset 0 1px #ffffff0f,
+    0 2px #100d2921;
+}
+.bot-entry[aria-pressed='false'] .tt-badge {
+  filter: grayscale(1);
+  opacity: 0.6;
+}
+.bot-entry[aria-disabled='true'],
+.bot-field:disabled button {
+  cursor: default;
+}
+.bot-check {
+  justify-content: center;
+  margin-inline-start: auto;
+  flex: none;
+  width: 1.25em;
+  height: 1.25em;
+  border: 1px solid var(--control);
+  border-radius: 50%;
+}
+.bot-entry[aria-pressed='true'] .bot-check {
+  border-color: var(--lilac);
+  background: var(--lilac);
+  color: var(--ui-table-base);
+}
+.bot-check .tt-icon {
+  width: 1em;
+  height: 1em;
+  stroke-width: 3.4;
+}
+.bot-picker p,
+.bot-summary,
+.bot-progress,
+.match-results p {
+  color: var(--sub);
+  font-size: 0.92em;
+}
+.bot-minimum {
+  margin-top: 1.65em;
+}
+.bot-lineup {
+  margin: auto 0 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding-left: 0.32em;
+  font-size: 1.32em;
+}
+.bot-lineup .tt-badge {
+  margin-left: -0.32em;
+  border: 2px solid var(--ui-table-base);
+  transform: rotate(-8deg);
+}
+.bot-lineup .tt-badge:nth-child(even) {
+  transform: translateY(-0.24em) rotate(6deg);
+}
+.bot-lineup + .bot-summary {
+  margin-top: 0;
+}
+.bot-options {
+  display: grid;
+  gap: 1.15em;
+}
+.bot-choices {
+  display: flex;
+  padding: 4px;
+  gap: 3px;
+  border-radius: 0.95em;
+  background: color-mix(in srgb, var(--ui-table-base) 90%, #11031d);
+  border: 1px solid var(--line);
+}
+.bot-choices button {
+  flex: 1 0 0;
+  min-width: 0;
+  min-height: max(40px, 2.4em);
+  border: 0;
+  border-radius: 0.68em;
+  background: none;
+  font: 900 0.92em/1.25 var(--copy);
+  color: var(--ui-text);
+  cursor: pointer;
+  touch-action: manipulation;
+}
+.bot-choices button[aria-pressed='true'] {
+  color: var(--ui-table-base);
+  background: var(--lilac);
+  box-shadow:
+    inset 0 2px #ffffff30,
+    0 2px #11031d4f;
+}
+.bot-choices button:focus-visible {
+  outline-offset: 0;
+}
+.bot-summary,
+.bot-progress {
+  margin-top: auto;
+  text-align: center;
+  justify-content: center;
+}
+.bot-summary .tt-icon {
+  color: var(--lilac);
+}
+.bot-progress progress {
+  width: 100%;
+  display: block;
+  accent-color: var(--lilac);
+  height: 0.9em;
+  margin-top: 0.45em;
+}
+.bot-start.tt-button {
+  font-size: 1.45em;
+  min-height: 2.45em;
+  margin-bottom: 0.3em;
+}
+.bot-start .tt-icon {
+  width: 1em;
+  height: 1em;
+}
+.match-results {
+  width: min(100%, 50em);
+  margin: auto;
+  text-align: center;
+}
+.match-results h2,
+.match-actions {
+  justify-content: center;
+}
+.match-results h2 .tt-icon {
+  color: var(--gold);
+}
+.match-results p {
+  margin-top: -0.7em;
+}
+.match-actions {
+  flex-wrap: wrap;
+  gap: 0.8em;
+  margin-bottom: 0.3em;
+}
+@media (hover: hover) {
+  .bot-entry:enabled:hover:not([aria-disabled='true']) {
+    border-color: var(--lilac);
+    background-color: color-mix(in srgb, var(--lilac) 15%, transparent);
+  }
+  .bot-choices button:enabled[aria-pressed='false']:hover {
+    background-color: color-mix(in srgb, var(--lilac) 13%, transparent);
+  }
+}
+@container hub (width < 800px) {
+  .bot-setup {
+    width: min(100%, 32em);
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .bot-picker,
+  .bot-config,
+  .match-results {
+    gap: 0.8em;
+    padding: 1em;
+  }
+  .bot-options {
+    gap: 0.8em;
+  }
+  .bot-entry {
+    gap: 0.38em;
+    font-size: clamp(12px, 3.6cqw, 16px);
+    padding-inline: 0.4em;
+    min-height: 44px;
+  }
+  .bot-groups {
+    gap: 0.56em;
+  }
+  .bot-setup .tt-label {
+    margin-bottom: 0.4em;
+  }
+  .bot-config h2,
+  .bot-lineup {
+    display: none;
+  }
+  .bot-minimum {
+    margin-top: 1.35em;
+    font-size: 0.83em;
+    text-align: center;
+  }
+  .bot-start.tt-button {
+    min-height: 46px;
+    font-size: 1.35em;
+  }
+  .match-actions .tt-button {
+    font-size: clamp(14px, 4cqw, 19px);
+    padding-inline: 0.75em;
+  }
+}
+@container hub (width < 400px) {
+  .bot-picker,
+  .bot-config,
+  .match-results {
+    padding: 0.8em;
+  }
+  .bot-entry .tt-badge {
+    font-size: 0.88em;
+  }
+}
+@container hub (width < 350px) {
+  .bot-entry {
+    font-size: 11.7px;
+    gap: 0.24em;
+  }
+  .bot-setup .tt-label {
+    font-size: 0.7em;
+  }
+}
+
+@container hub (width < 800px) and (height < 760px) {
+  .hub-intro:has(+ .bot-setup) p {
+    display: none;
+  }
+  .hub-intro:has(+ .bot-setup) {
+    margin-bottom: 0;
+  }
+}
+@container hub (width >= 560px) and (height < 500px) {
+  .hub-intro:has(+ .bot-setup) {
+    display: none;
+  }
+  .bot-setup {
+    width: min(100%, 56em);
+    grid-template-columns: minmax(0, 1.3fr) minmax(0, 1fr);
+    gap: 10px;
+  }
+  .bot-picker,
+  .bot-config {
+    padding: 10px;
+    gap: 8px;
+  }
+  .bot-entry {
+    padding: 0.15em 0.38em;
+    min-height: 44px;
+    gap: 0.3em;
+    font-size: clamp(11px, 1.85cqw, 15px);
+  }
+  .bot-entry + .bot-entry {
+    margin-top: 0.34em;
+  }
+  .bot-lineup,
+  .bot-config h2 {
+    display: none;
+  }
+  .bot-heading h2 {
+    font-size: 1.18em;
+  }
+  .bot-setup .tt-label {
+    font-size: 0.72em;
+    margin-bottom: 0.3em;
+  }
+  .bot-options {
+    gap: 0.5em;
+  }
+  .bot-choices button {
+    font-size: 0.86em;
+  }
+  .bot-start.tt-button {
+    font-size: 1.22em;
+    padding-inline: 0.5em;
+  }
+  .bot-progress,
+  .bot-summary {
+    margin-top: auto;
+    font-size: 0.85em;
+  }
+}

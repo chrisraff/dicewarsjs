@@ -175,9 +175,10 @@ Submit your bot to the online arena where it competes in daily automated tournam
 
 Your bot will be included in the daily tournament once merged. Check the live leaderboard on the [game site](https://bigintersmind.github.io/dicewarsjs/).
 
-Once merged, your bot is also **playable in-game**: on the title screen, select
-the **Custom** difficulty to reveal the per-slot bot picker, then pick it from
-the **Community** group of any opponent slot (duplicates allowed). It runs
+Once merged, your bot is also **playable in-game**: on the title screen, choose
+the **Custom** difficulty to open the **Custom game** bot picker, pick it from
+the **Community** group for any opponent seat (duplicates allowed), then choose
+**Apply**. It runs
 through the exact same `BotState` it sees in the arena, so its in-game
 behavior matches its tournament behavior.
 

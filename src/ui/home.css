@@ -1,0 +1,780 @@
+/* Use the visible game surface, including embedded browsers with a toolbar. */
+.dw-home {
+  container: home / size;
+  pointer-events: auto;
+  width: 100%;
+  height: 100%;
+  overflow: auto;
+  overscroll-behavior: contain;
+  color: var(--ui-text);
+  font-family: var(--copy);
+  -webkit-font-smoothing: antialiased;
+  -webkit-tap-highlight-color: transparent;
+  --sky: #7957c4, #503b92 31%, #30265f 59%, #232144 85%, #1c1b37;
+  --ray: #c09cfe24;
+  --dots: #231247;
+  --choice: color-mix(in srgb, var(--ui-table-base) 90%, #11031d);
+  --selected: color-mix(in srgb, var(--lilac) 72%, #a673ff);
+  --selected-ink: #271641;
+  --selected-edge: #764dba;
+}
+
+.dw-home[data-light] {
+  --sky: #fff7ee, #efe4ff 31%, #e2dcfc 59%, #d0ccf2 85%, #cac9ee;
+  --ray: #8959d51c;
+  --dots: #9a6adb;
+  --choice: var(--ui-table-surface);
+  --selected: var(--lilac);
+  --selected-ink: #fffaf0;
+  --selected-edge: #3b1b6d;
+}
+
+.home-stage {
+  position: relative;
+  isolation: isolate;
+  min-height: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  padding: max(50px, 5em) 2.5% max(46px, 4.6em);
+  /* One em equals 1% of the design width, bounded by available height. */
+  font: 750 clamp(7.6px, min(1cqw, 1.53cqh), 15px) / 1.25 var(--copy);
+  background: radial-gradient(ellipse at 27% 40%, var(--sky));
+}
+.home-stage::before,
+.home-stage::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  z-index: -1;
+}
+.home-stage::before {
+  background: repeating-conic-gradient(
+    from 23deg at 27% 42%,
+    var(--ray) 0deg 8deg,
+    transparent 8.15deg 18deg
+  );
+  mask-image: radial-gradient(ellipse 58% 83% at 27% 42%, black, transparent 92%);
+}
+.home-stage::after {
+  background: radial-gradient(var(--dots) 17%, transparent 20%) 0 0 / 0.77em 0.77em;
+  mask-image: radial-gradient(ellipse 32% 43% at 26% 42%, #0006 20%, transparent);
+}
+.home-layout {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(338px, 44.4em);
+  grid-template-rows: 1fr auto auto 1fr;
+  grid-template-areas: '. setup' 'art setup' 'daily setup' '. setup';
+  column-gap: 4.9em;
+  align-items: center;
+  width: min(100%, 89.3em);
+}
+.home-art {
+  grid-area: art;
+  position: relative;
+  container-type: inline-size;
+  aspect-ratio: 40 / 42;
+  width: 100%;
+  user-select: none;
+  pointer-events: none;
+}
+.home-art img {
+  position: absolute;
+  width: 81.75%;
+  height: auto;
+  left: 8.75%;
+  top: 4.29%;
+  transform: rotate(-5deg);
+  filter: drop-shadow(0 2.5cqw 2cqw #1b0c3c7a);
+}
+.home-sparkles {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  color: #ffdc57;
+  filter: drop-shadow(0 0.4cqw #ab653b);
+}
+.home-wordmark {
+  position: absolute;
+  z-index: 1;
+  top: 63.1%;
+  width: 100%;
+  display: flex;
+  justify-content: center;
+  font: 400 21.5cqw/0.94 var(--display);
+  letter-spacing: -0.035em;
+  transform: rotate(-6deg) skewX(-7deg);
+  filter: drop-shadow(0 0.044em #211139) drop-shadow(0 0.089em 0.086em #180e3477);
+}
+.home-wordmark span {
+  color: #fff6d8;
+  paint-order: stroke fill;
+  -webkit-text-stroke: 0.103em #28183d;
+  text-shadow:
+    0 0.083em #cd9ace,
+    0 0.12em #28183d;
+}
+.home-wordmark span + span {
+  color: #ffcf42;
+  text-shadow:
+    0 0.088em #d36c18,
+    0 0.12em #2a1646;
+}
+.home-daily {
+  grid-area: daily;
+  width: min(100%, 33.7em);
+  justify-self: center;
+  margin-top: 1.8em;
+}
+
+.dw-home button {
+  touch-action: manipulation;
+  cursor: pointer;
+  font-family: var(--copy);
+}
+.dw-home :is(button, select):focus-visible {
+  outline: 3px solid var(--ui-text);
+  outline-offset: 3px;
+}
+.home-tools {
+  position: absolute;
+  inset: clamp(10px, 2.7cqh, 30px) 2.6% auto;
+  z-index: 2;
+  display: flex;
+  align-items: center;
+  font-size: max(15px, 1.52em);
+  pointer-events: none;
+}
+.home-tools .tt-settings {
+  margin-left: auto;
+}
+.home-help,
+.home-close {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.5em;
+  min-height: 40px;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  pointer-events: auto;
+  font: 900 1em/1.25 var(--copy);
+  border-radius: 0.7em;
+}
+.home-help:hover {
+  text-decoration: underline;
+}
+.home-options {
+  grid-area: setup;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2.6em;
+  padding: 3em 3.15em 3.45em;
+  border-radius: 2.4em;
+  background: var(--panel);
+  border: max(1px, 0.18em) solid var(--ui-table-rim);
+  box-shadow:
+    0 0.72em color-mix(in srgb, var(--ui-table-base) 70%, #10012c),
+    0 2.2em 3.9em #110d2e5c,
+    inset 0 0.15em #ffffff19;
+}
+.home-options h2,
+.home-sheet h2 {
+  font: 400 4.05em/0.99 var(--display);
+  letter-spacing: -0.015em;
+}
+.home-options [role='alert'] {
+  max-height: 5em;
+  overflow: auto;
+  overflow-wrap: anywhere;
+  padding: 0.65em 0.85em;
+  border-radius: 0.65em;
+  background: var(--choice);
+  color: var(--ui-text);
+  font-size: max(14px, 1.4em);
+  line-height: 1.35;
+}
+.home-label {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5em;
+  margin-bottom: 0.8em;
+}
+.home-label b {
+  font-size: max(15px, 1.8em);
+  font-weight: 940;
+}
+.home-label > span {
+  color: var(--sub);
+  text-align: right;
+  font-size: max(12px, 1.32em);
+  font-weight: 700;
+}
+.home-choices {
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: minmax(0, 1fr);
+  gap: 0.58em;
+  min-height: max(40px, 4.5em);
+}
+.home-choices button {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-direction: column;
+  border: 1px solid var(--line);
+  border-radius: 0.68em;
+  background: var(--choice);
+  color: color-mix(in srgb, var(--ui-text) 80%, var(--sub));
+  font: 850 max(13px, 1.43em) / 1.1 var(--copy);
+}
+.home-choices button[aria-pressed='true'] {
+  color: var(--selected-ink);
+  background: var(--selected);
+  border-color: color-mix(in srgb, var(--selected), var(--selected-ink) 12%);
+  box-shadow:
+    0 2.5px var(--selected-edge),
+    inset 0 1.5px #ffffff73;
+}
+.home-players button {
+  font: 400 max(19px, 2.29em) / 1 var(--display);
+  border-radius: 0.44em;
+}
+.home-sizes {
+  min-height: max(58px, 8.8em);
+}
+.home-sizes svg {
+  width: 3.32em;
+  height: 3.24em;
+  margin-bottom: 0.18em;
+}
+.home-modes {
+  grid-template-columns: 1fr 1.27fr 1fr 1.27fr;
+}
+.dw-home .home-primary {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.38em;
+  min-height: max(46px, 2.65em);
+  font: 400 max(20px, 2.36em) / 1 var(--display);
+  border-radius: 0.55em;
+  margin-top: 0.08em;
+}
+.home-primary .tt-icon {
+  width: 1.06em;
+  height: 1.06em;
+  stroke-width: 2.75;
+}
+@media (hover: hover) {
+  .home-choices button[aria-pressed='false']:hover {
+    border-color: var(--lilac);
+    background: color-mix(in srgb, var(--choice), var(--lilac) 16%);
+  }
+  .home-primary:hover {
+    filter: brightness(1.06);
+  }
+}
+.home-choices button:active,
+.home-primary:active {
+  transform: translateY(2px);
+}
+.home-footer {
+  position: absolute;
+  bottom: max(2px, 1.2cqh);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--sub);
+  font-size: max(13px, 1.38em);
+  gap: 0.7em;
+}
+.dw-home[data-light] .home-footer {
+  /* The last links sit over the setup panel's shadow on wide screens. */
+  color: color-mix(in srgb, var(--sub) 55%, var(--ui-text));
+}
+.home-footer .dw-footnav {
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  flex-wrap: nowrap;
+  gap: 0.42em;
+}
+.home-footer .dw-footnav-sep {
+  color: inherit;
+  text-shadow: none;
+}
+.home-footer .dw-footlink,
+.home-footer .home-spectate {
+  font: 800 1em/1.2 var(--copy);
+  text-shadow: none;
+  text-transform: none;
+  letter-spacing: normal;
+  color: inherit;
+  white-space: nowrap;
+  padding: 0 0.42em;
+  background: transparent;
+  border: 0;
+  border-radius: 0.45em;
+  min-height: 40px;
+}
+.home-footer .home-spectate {
+  display: flex;
+  align-items: center;
+  gap: 0.43em;
+}
+.home-footer button:hover {
+  color: var(--ui-text);
+  text-decoration: underline;
+}
+.home-footer .dw-footnav::before {
+  content: '';
+  height: 0.9em;
+  width: 1px;
+  background: currentColor;
+  opacity: 0.5;
+  margin-right: 0.3em;
+}
+
+/* The sheet lives in the browser's top layer. Keep its actions in reach
+   even if only part of the layout viewport is visible. */
+.home-dialog {
+  position: fixed;
+  top: calc(var(--dw-visible-height, 100dvh) / 2);
+  left: 50%;
+  transform: translate(-50%, -50%);
+  width: min(92vw, 28em);
+  max-width: none;
+  max-height: none;
+  padding: 0;
+  margin: 0;
+  color: var(--ui-text);
+  border: 0;
+  background: transparent;
+  overflow: visible;
+  pointer-events: auto;
+  font: 760 clamp(15px, 1.6vw, 18px) / 1.3 var(--copy);
+  text-align: left;
+}
+.home-dialog::backdrop {
+  background: #110e2eb8;
+  backdrop-filter: blur(4px);
+}
+.home-sheet {
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr) auto;
+  max-height: calc(var(--dw-visible-height, 100dvh) - 32px);
+  gap: 1em;
+  padding: 1.25em 1.45em 1.55em;
+  border: 1px solid var(--ui-table-rim);
+  border-radius: 1.3em;
+  background: var(--panel);
+  box-shadow: var(--lift);
+}
+.home-sheet header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+.home-sheet h2 {
+  font-size: 1.88em;
+}
+.home-close {
+  width: 40px;
+  border-radius: 50%;
+  cursor: pointer;
+  touch-action: manipulation;
+  background: color-mix(in srgb, var(--ui-text) 8%, transparent);
+}
+.home-close:hover {
+  background: var(--choice, var(--ui-table-base));
+}
+.home-close:focus-visible {
+  outline: 3px solid var(--ui-text);
+  outline-offset: 3px;
+}
+.home-sheet-body {
+  min-height: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+  padding: 6px;
+  margin: -6px;
+}
+.home-sheet .home-primary {
+  font-size: 1.36em;
+  min-height: 2.45em;
+  margin: 0;
+}
+.custom-lineup {
+  display: grid;
+  gap: 0.65em;
+}
+.custom-luck .home-label {
+  margin-bottom: 0.4em;
+}
+.custom-luck .home-label b {
+  font-size: 1em;
+}
+.custom-luck .home-choices {
+  min-height: 40px;
+  gap: 0.4em;
+}
+.custom-luck button {
+  font-size: max(13px, 0.9em);
+}
+#dw-luck-blurb {
+  color: var(--sub);
+  font-size: 0.86em;
+  margin-top: 0.8em;
+}
+.custom-seat {
+  display: grid;
+  align-items: center;
+  grid-template-columns: 41% minmax(0, 1fr);
+  gap: 0.4em;
+}
+.custom-seat > span {
+  display: flex;
+  gap: 0.5em;
+  align-items: center;
+}
+.custom-seat > span + span {
+  color: var(--sub);
+  font-size: 0.9em;
+}
+.custom-seat .tt-badge {
+  font-size: 0.76em;
+  border: 1px solid var(--ui-border-strong);
+}
+.custom-seat select {
+  min-width: 0;
+  /* WebKit ignores min-height on its native menu button. */
+  height: 40px;
+  padding-inline: 0.6em;
+  color: inherit;
+  background: var(--choice);
+  border-radius: 0.48em;
+  border: 1px solid var(--ui-border-strong);
+  font: 760 16px/1.2 var(--copy);
+}
+@container home (height < 550px) {
+  .home-sheet {
+    gap: 0.7em;
+    padding: 0.5em 1em 1em;
+    max-height: calc(var(--dw-visible-height, 100dvh) - 16px);
+  }
+  .home-sheet h2 {
+    font-size: 1.5em;
+  }
+}
+@container home (width < 430px) {
+  .home-sheet {
+    padding-inline: 1.05em;
+  }
+  .custom-seat {
+    font-size: 0.94em;
+  }
+}
+
+/* Leave room for the tools above the card and the links below it. */
+@container home (width >= 820px) and (535px <= height < 660px) {
+  .home-options {
+    gap: 2.05em;
+    padding-block: 2.5em 2.9em;
+  }
+}
+
+/* A shorter wide window keeps the illustration alongside the choices. */
+@container home (aspect-ratio >= 1) and (width >= 560px) and ((width < 820px) or (height < 535px)) {
+  .home-stage {
+    padding-block: 12px 45px;
+  }
+  .home-layout {
+    column-gap: 2.2em;
+    grid-template-columns: minmax(0, 1fr) minmax(305px, 52%);
+    max-width: min(100%, 760px);
+  }
+  .home-tools {
+    right: max(54%, calc(2.5% + 325px));
+    top: 8px;
+    font-size: 14px;
+  }
+  .home-art {
+    margin-top: 40px;
+    width: min(100%, 44cqh);
+    justify-self: center;
+  }
+  .home-options {
+    gap: 1.7em;
+    padding: 2em;
+  }
+  .home-options h2 {
+    font-size: 3.6em;
+  }
+  .home-daily {
+    font-size: min(1em, 1.18cqw);
+    margin-top: 0.8em;
+  }
+  .home-footer {
+    bottom: 0;
+  }
+}
+@container home (aspect-ratio >= 1) and (width >= 560px) and (height < 465px) {
+  .home-stage {
+    font-size: 7px;
+    padding-block: 6px 42px;
+  }
+  .home-options {
+    padding: 1.6em 2em 1.8em;
+    gap: 1.05em;
+  }
+  .home-label {
+    margin-bottom: 0.35em;
+  }
+  .home-label b {
+    font-size: 14px;
+  }
+  .home-sizes {
+    min-height: 46px;
+  }
+  .home-sizes svg {
+    height: 2.15em;
+    margin: 0;
+  }
+  .home-options .home-primary {
+    min-height: 44px;
+  }
+}
+
+/* In short landscape windows the footer fits below the art, so the
+   setup column can use the full height without shrinking touch targets. */
+@container home (width >= 560px) and (height < 365px) {
+  .home-stage {
+    display: grid;
+    grid-template-columns: minmax(0, 360px) minmax(294px, min(52%, 365px));
+    grid-template-rows: auto 1fr auto auto;
+    grid-template-areas: 'tools setup' 'art setup' 'daily setup' 'links setup';
+    column-gap: 2em;
+    padding-block: 4px 7px;
+  }
+  .home-layout {
+    display: contents;
+  }
+  .home-tools {
+    grid-area: tools;
+    position: static;
+    justify-self: stretch;
+  }
+  .home-art {
+    width: min(100%, calc(100cqh - 168px), 28em);
+    margin-top: 0;
+  }
+  .home-footer {
+    grid-area: links;
+    position: static;
+    font-size: clamp(11px, 1.8cqw, 13px);
+    gap: 0.2em;
+  }
+  .home-footer .dw-footnav {
+    gap: 0;
+  }
+  .home-footer .dw-footlink,
+  .home-footer .home-spectate {
+    padding-inline: 0.2em;
+  }
+  .home-spectate .tt-icon {
+    display: none;
+  }
+  .home-options {
+    padding-block: 1.18em 1.5em;
+  }
+}
+/* Anchor the dropdown at the outside edge when the left column is narrow. */
+@container home (width >= 560px) and (aspect-ratio >= 1) and ((height < 365px) or (width < 820px)) {
+  .home-tools .dw-set-panel {
+    left: 0;
+    right: auto;
+    transform-origin: left top;
+  }
+  .home-tools .tt-settings {
+    margin-left: 0;
+    order: -1;
+    margin-right: auto;
+  }
+}
+@container home (width >= 560px) and (height < 317px) {
+  .home-options {
+    gap: 0.6em;
+    padding-block: 0.5em 0.75em;
+  }
+  .home-options h2 {
+    display: none;
+  }
+  .home-label {
+    margin-bottom: 0;
+  }
+  .home-sizes {
+    min-height: 40px;
+  }
+  .home-sizes svg {
+    height: 1.55em;
+  }
+}
+
+/* Stack the card and daily tile on a phone or portrait tablet. */
+@container home (aspect-ratio < 1) or (width < 560px) {
+  .home-stage {
+    padding: 0 0 44px;
+    font-size: clamp(8.5px, min(2.69cqw, 1.37cqh), 15px);
+    background: radial-gradient(ellipse at 50% 14%, var(--sky));
+  }
+  .home-stage::before {
+    background: repeating-conic-gradient(
+      from 23deg at 50% 14%,
+      var(--ray) 0deg 8deg,
+      transparent 8.15deg 18deg
+    );
+    mask-image: radial-gradient(ellipse 85% 45% at 50% 14%, black, transparent 92%);
+  }
+  .home-stage::after {
+    mask-image: radial-gradient(ellipse 45% 24% at 50% 14%, #0006 20%, transparent);
+  }
+  .home-layout {
+    width: min(91%, 36em);
+    height: min(calc(100cqh - 44px), 68.8em);
+    min-height: min-content;
+    grid-template-columns: 100%;
+    grid-template-rows: minmax(60px, 1fr) auto auto;
+    grid-template-areas: 'art' 'setup' 'daily';
+  }
+  .home-tools {
+    inset: clamp(10px, min(3.6cqw, 2.5cqh), 22px) 4% auto;
+    font-size: clamp(16px, min(4.38cqw, 3.82cqh), 22px);
+  }
+  .home-help {
+    border: 1px solid var(--ui-table-rim);
+    background: color-mix(in srgb, var(--ui-text) 6%, transparent);
+    border-radius: 50%;
+    width: max(40px, 2.45em);
+    height: max(40px, 2.45em);
+  }
+  .home-help span {
+    display: none;
+  }
+  .home-art {
+    height: 100%;
+    max-height: min(51.5cqw, 19.2em);
+    width: auto;
+    aspect-ratio: 75/51.5;
+    margin: 0;
+    justify-self: center;
+  }
+  .home-art img {
+    top: 4.66%;
+    width: 52%;
+    left: 24%;
+  }
+  .home-wordmark {
+    top: 56.7%;
+    font-size: 19.6cqw;
+  }
+  .home-sparkles {
+    transform: scaleX(1.28);
+  }
+  .home-options {
+    padding: 1.86em 1.86em 2.23em;
+    gap: 1.64em;
+    border-radius: 1.86em;
+  }
+  .home-options h2 {
+    font-size: 2.75em;
+  }
+  .home-label {
+    margin-bottom: 0.62em;
+  }
+  .home-label b {
+    font-size: max(14px, 1.53em);
+  }
+  .home-label > span {
+    font-size: max(12px, 1.26em);
+  }
+  .home-options .home-choices {
+    gap: 0.43em;
+    min-height: max(40px, 3.88em);
+  }
+  .home-options .home-choices button {
+    font-size: max(12px, 1.25em);
+  }
+  .home-options .home-players button {
+    font-size: max(18px, 1.95em);
+  }
+  .home-options .home-sizes {
+    min-height: max(55px, 6.32em);
+  }
+  .home-options .home-sizes button {
+    font-size: max(13px, 1.31em);
+  }
+  .home-sizes svg {
+    width: 2.98em;
+    height: 2.6em;
+  }
+  .home-options .home-primary {
+    margin-top: 0.22em;
+    min-height: max(46px, 2.5em);
+    font-size: max(20px, 2.03em);
+  }
+  .home-daily {
+    margin-top: 1.5em;
+    width: 100%;
+    font-size: 1em;
+  }
+  .home-footer {
+    bottom: 0;
+    gap: 0.32em;
+    font-size: clamp(12px, 3.42cqw, 16px);
+  }
+  .home-footer .dw-footnav {
+    gap: 0.2em;
+  }
+  .home-footer .dw-footlink,
+  .home-footer .home-spectate {
+    padding-inline: 0.27em;
+  }
+}
+@container home ((aspect-ratio < 1) or (width < 560px)) and (height < 640px) {
+  .home-layout {
+    width: min(93%, 41em);
+  }
+  .home-options {
+    gap: 1em;
+    padding-block: 1.36em 1.65em;
+  }
+  .home-daily {
+    margin-top: 1.1em;
+  }
+}
+@container home (width < 560px) and (height < 525px) {
+  .home-options {
+    padding-block: 1em 1.3em;
+    gap: 0.72em;
+  }
+  .home-label {
+    margin-bottom: 0.28em;
+  }
+  .home-options .home-sizes {
+    min-height: 48px;
+  }
+  .home-sizes svg {
+    height: 2.03em;
+  }
+  .home-options .home-primary {
+    min-height: 44px;
+    margin-top: 0;
+  }
+}

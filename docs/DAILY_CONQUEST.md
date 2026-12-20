@@ -1,12 +1,12 @@
 # Daily Conquest
 
-Daily Conquest is a small daily game of classic DiceWars: you and three Standard opponents on a small map. Choose **PLAY DAILY** below the ordinary setup. Everyone running the same game version gets the same starting board, turn order and dice for that UTC date. A new board arrives at **00:00 UTC**.
+Daily Conquest is a small daily game of classic DiceWars: you and three Standard opponents on a small map. Open **Daily Conquest** on the home screen and choose **Play daily** to preview the board. Everyone running the same game version gets the same starting board, turn order and dice for that UTC date. A new board arrives at **00:00 UTC**.
 
 ## One scored attempt
 
 Your **first completed attempt** on a date is the one that counts. A win, an elimination, or a turn-limit draw completes an attempt; quitting does not. Spectating after elimination and watching a replay change nothing.
 
-After that, the same board stays open for **practice**. PRACTICE from the title and PRACTICE AGAIN from the result screen replay today's board as often as you like. Practice runs are counted but never change the scored result, and they cannot be posted to the leaderboard.
+After that, the same board stays open for **practice**. **Practice** in Daily Conquest and **Practice again** on the result screen replay today's board as often as you like. Practice runs are counted but never change the scored result, and they cannot be posted to the leaderboard.
 
 The scored attempt is remembered per browser. Clearing site data, a private window, or another device starts the day over. If two tabs play the same board at once, the first to finish is the scored one and the other is recorded as practice, whatever it was told at the start. The leaderboard's own guard against repeat posting is a small per-network daily cap, so a determined player can still practice elsewhere first. That tradeoff is deliberate: it keeps the game free of accounts.
 
@@ -20,7 +20,7 @@ The score is **your turns**: a turn counts when you first attack or end it, and 
 
 Your **streak** is the number of consecutive UTC dates with a scored attempt, ending today or, if you have not played yet today, yesterday. Wins are not required to keep a streak. Only the newest 30 dates are kept on this browser, so a streak reads at most 30 days.
 
-**COPY RESULT** on the result screen produces a short, spoiler-free text for sharing:
+**Copy result** on the result screen produces a short, spoiler-free text for sharing:
 
 ```
 Dice Wars Daily · Sep 7, 2026
@@ -29,11 +29,11 @@ Streak: 3 days
 https://ivanlay.com/dicewarsjs/
 ```
 
-**SHARE** appears on devices that offer a native share sheet.
+**Share** appears on devices that offer a native share sheet.
 
 ## Leaderboard
 
-Each day's leaderboard ranks scored **wins** by fewest turns; ties go to the earlier post. Losses and draws can be posted too and count toward the day's totals. Post from the result screen with a display name (1–16 characters, no account). The title screen shows the top three and the day's totals.
+Each day's leaderboard ranks scored **wins** by fewest turns; ties go to the earlier post. Losses and draws can be posted too and count toward the day's totals. Post from the result screen with a display name (1–16 characters, no account). Open **Daily Conquest** on the home screen to see the top three and the day’s totals when the leaderboard is enabled.
 
 The server never trusts a claimed score. A post is the game's replay, and the server rebuilds the game from the daily seed, replays your moves through the same engine, runs the same opponents itself, and derives the result. A replay with an illegal move, altered opponent moves, a different board, or an unfinished game is rejected. Posting is open for the current and previous UTC date.
 
@@ -45,15 +45,11 @@ The verifier makes a posted score truthful: it is the result of a real game agai
 
 ## Supply and campaign reports
 
-Both daily and ordinary human games show your position during play:
-
-- **Land:** all territories you own.
-- **Reinforcements:** the dice you earn when you end your turn, one per territory in your largest connected group. Placement and stockpile caps follow the normal rules.
-- **Stockpile:** reinforcement dice held in reserve.
+The board header shows the round and, in a daily game, the date and practice status. Open the turn order to see every player's land, largest connected group and stock. Each territory in the largest group earns one die at turn end. Select the group count to highlight those lands. The attack preview compares this count with the projected value after a win. Placement and stockpile caps still apply.
 
 The end-of-match report shows your turns, attacks won, most land held, and your best reinforcement total. Its chart samples your land at the start, after each of your turns, and at the finish. Peaks count every attack, so a brief mid-turn high can exceed the chart's samples. The chart has a text equivalent for screen readers.
 
-**TRY AGAIN** after an ordinary match restores the original setup, starting board, dice and turn order and goes straight into play. If you used NEW MAP, it retries the board you accepted.
+**Try again** after an ordinary match restores the original setup, starting board, dice and turn order and goes straight into play. If you used **New map**, it retries the board you accepted.
 
 ## Implementation contract
 

@@ -50,11 +50,13 @@ import { createArenaAccumulator, accumulateMatch, finalizeArenaStats } from './a
  * @param {number} [config.baseSeed=1]       - Base seed (each game uses baseSeed + gameIndex)
  * @param {number} [config.maxTurns=500]     - Max turns per game
  * @param {Function} [config.onGameComplete] - Callback: (gameIndex, matchResult) after each game
+ * @param {boolean} [config.retainMatches=true] - Set false to stream results to onGameComplete
+ *   without retaining every final board and history in the returned matches array.
  * @param {Object<string, number>} [config.initialRatings] - Starting ELO ratings by bot name
  * @param {boolean} [config.recordHistory] - Forwarded to each match; pass `false` for
  *   training-mode self-play (skips per-move history). Omit for default (history on).
  * @param {boolean} [config.recordTrajectory] - Forwarded to each match; when true, each
- *   MatchResult carries a `trajectory` record. NOTE: runArena retains every MatchResult in
+ *   MatchResult carries a `trajectory` record. By default runArena retains every MatchResult in
  *   `matches[]`, so this holds all trajectories in memory — fine for small sweeps, but the
  *   at-scale self-play harness (scripts/selfplay.mjs, task 5) calls runMatch directly and
  *   streams trajectories to JSONL rather than going through runArena.
@@ -70,6 +72,7 @@ export function runArena(config) {
     baseSeed = 1,
     maxTurns = 500,
     onGameComplete,
+    retainMatches = true,
     initialRatings,
     recordHistory,
     recordTrajectory,
@@ -85,11 +88,10 @@ export function runArena(config) {
 
   const matches = [];
 
-  // ELO ratings + per-bot stat accumulators (shared with ArenaScreen's loop).
   const acc = createArenaAccumulator(bots, initialRatings);
 
   let totalTurns = 0;
-
+  let totalGames = 0;
   let failedGames = 0;
   let aborted = false;
 
@@ -121,7 +123,8 @@ export function runArena(config) {
       continue;
     }
 
-    matches.push(result);
+    if (retainMatches) matches.push(result);
+    totalGames++;
     totalTurns += result.turnCount;
 
     accumulateMatch(acc, result);
@@ -140,10 +143,10 @@ export function runArena(config) {
   return {
     bots: botStats,
     flagged,
-    totalGames: matches.length,
+    totalGames,
     failedGames,
     aborted,
-    avgTurns: matches.length > 0 ? +(totalTurns / matches.length).toFixed(1) : 0,
+    avgTurns: totalGames > 0 ? +(totalTurns / totalGames).toFixed(1) : 0,
     matches,
   };
 }

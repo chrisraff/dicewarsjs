@@ -1,74 +1,56 @@
-/**
- * Site icon tests
- *
- * The favicon set replaced two hotlinks to the original site's icons (see
- * index.html). Guards: every icon `<link>` in index.html resolves to a file we
- * ship from public/ (nothing off-site, nothing missing), and favicon.svg is
- * really the title logo's orange die — the same path data as TitleLogo in
- * src/ui/titleArt.jsx — so the two can't silently drift apart.
- */
-
-import { readFileSync, existsSync } from 'node:fs';
+import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 
-const root = process.cwd();
-const indexHtml = readFileSync(resolve(root, 'index.html'), 'utf8');
+const indexHtml = readFileSync('index.html', 'utf8');
+const icon = name => readFileSync(resolve('public', name));
 
-/** `<link rel="…" href="…">` tags whose rel is an icon rel, as {rel, href}. */
-function iconLinks(html) {
-  return [...html.matchAll(/<link\s[^>]*>/g)]
-    .map(([tag]) => ({
-      rel: /\brel="([^"]*)"/.exec(tag)?.[1] ?? '',
-      href: /\bhref="([^"]*)"/.exec(tag)?.[1] ?? '',
-    }))
-    .filter(({ rel }) => /\bicon\b/.test(rel));
+/** The PNG's IHDR gives width, height, bit depth and color type. */
+function expectPng(data, size, alpha) {
+  expect(data.subarray(0, 8).toString('hex')).toBe('89504e470d0a1a0a');
+  expect(data.subarray(12, 16).toString()).toBe('IHDR');
+  expect(data.readUInt32BE(16)).toBe(size);
+  expect(data.readUInt32BE(20)).toBe(size);
+  expect(data[24]).toBe(8);
+  expect(data[25]).toBe(alpha ? 6 : 2); // RGBA for tabs, RGB for the touch icon.
 }
 
-/** The `d="…"` path data of every <path> in an SVG/JSX string, in order. */
-const pathData = svg => [...svg.matchAll(/\bd="([^"]+)"/g)].map(m => m[1]);
-
-describe('index.html icon links', () => {
-  const links = iconLinks(indexHtml);
-
-  it('declares the SVG icon, the .ico fallback and the touch icon', () => {
-    const rels = links.map(l => l.rel);
-    expect(rels).toContain('icon');
-    expect(rels).toContain('apple-touch-icon');
-    expect(links.map(l => l.href)).toEqual(
-      expect.arrayContaining(['/favicon.svg', '/favicon.ico', '/apple-touch-icon.png'])
-    );
+describe('site icons', () => {
+  it('links only the shipped icons at their actual sizes', () => {
+    const links = [...indexHtml.matchAll(/<link\s[^>]*>/g)]
+      .map(([tag]) => ({
+        rel: /\brel="([^"]*)"/.exec(tag)?.[1],
+        path: /\bhref="([^"?]+)/.exec(tag)?.[1],
+        sizes: /\bsizes="([^"]*)"/.exec(tag)?.[1],
+      }))
+      .filter(({ rel }) => /\bicon\b/.test(rel));
+    expect(links).toEqual([
+      { rel: 'icon', path: '/favicon.ico', sizes: '16x16 32x32 48x48' },
+      { rel: 'icon', path: '/favicon.png', sizes: '96x96' },
+      { rel: 'apple-touch-icon', path: '/apple-touch-icon.png', sizes: '180x180' },
+    ]);
   });
 
-  it('points every icon at a file shipped from public/, not off-site', () => {
-    expect(links.length).toBeGreaterThan(0);
-    for (const { href } of links) {
-      expect(href).toMatch(/^\/[^/]/);
-      const shipped = existsSync(resolve(root, 'public', href.slice(1)));
-      expect({ href, shipped }).toEqual({ href, shipped: true });
-    }
-  });
-});
-
-describe('public/favicon.svg', () => {
-  const favicon = readFileSync(resolve(root, 'public/favicon.svg'), 'utf8');
-  const titleArt = readFileSync(resolve(root, 'src/ui/titleArt.jsx'), 'utf8');
-
-  it('is the title logo orange die — same path data as TitleLogo, in order', () => {
-    // TitleLogo's dice are its three <g> groups: green, orange, magenta.
-    const dice = [...titleArt.matchAll(/<g transform="[^"]+">([\s\S]*?)<\/g>/g)].map(m => m[1]);
-    expect(dice).toHaveLength(3);
-    const orangeDie = dice[1];
-    expect(orangeDie).toContain('fill="#E67F02"');
-
-    expect(pathData(favicon)).toEqual(pathData(orangeDie));
+  it('ships transparent 16, 32 and 48 pixel images in the ICO fallback', () => {
+    const ico = icon('favicon.ico');
+    const sizes = [16, 32, 48];
+    expect(ico.readUInt16LE(2)).toBe(1); // Icon resource, not a cursor.
+    expect(ico.readUInt16LE(4)).toBe(sizes.length);
+    sizes.forEach((size, i) => {
+      // The six-byte header is followed by one 16-byte entry per image.
+      const entry = 6 + 16 * i;
+      expect([ico[entry], ico[entry + 1]]).toEqual([size, size]);
+      const length = ico.readUInt32LE(entry + 8);
+      const offset = ico.readUInt32LE(entry + 12);
+      expect(offset + length).toBeLessThanOrEqual(ico.length);
+      expectPng(ico.subarray(offset, offset + length), size, true);
+    });
   });
 
-  it('is a square, self-contained SVG with no rotation on the die', () => {
-    expect(favicon).toMatch(/^(<!--[\s\S]*?-->\s*)?<svg xmlns="http:\/\/www\.w3\.org\/2000\/svg"/);
-    const [, w, h] = /viewBox="[-\d.]+ [-\d.]+ ([\d.]+) ([\d.]+)"/.exec(favicon);
-    expect(w).toBe(h);
-    expect(favicon).not.toMatch(/rotate\(/);
-    // Nothing fetched or run at render time: no external refs, images, scripts.
-    expect(favicon).not.toMatch(/\bhref=|url\(|<image|<script/);
+  it('ships a transparent high-resolution tab icon', () => {
+    expectPng(icon('favicon.png'), 96, true);
+  });
+
+  it('ships an opaque home-screen icon', () => {
+    expectPng(icon('apple-touch-icon.png'), 180, false);
   });
 });

@@ -1,26 +1,6 @@
 // @vitest-environment jsdom
-/**
- * The board's responsive layout, and the two bands the chrome reserves.
- *
- * `computeBoardLayout` is the whole of it: fit the fixed base canvas into the
- * window minus a reservation at each end, and center it in what is left. The
- * bottom band is the HUD bar (#222); the top one is the supply panel, added
- * with Daily Conquest — without it a Large map on a short window is height-
- * bound, scaled to the FULL window, and its top rows are drawn underneath the
- * panel that is sitting on them.
- *
- * Pure math; the GameRenderer half (reading the published custom properties,
- * and falling back when they are absent) is in GameRendererDiceSync.test.js.
- */
-
 import { computeBoardLayout, GameRenderer } from '../../src/renderer/GameRenderer.js';
-import {
-  BASE_WIDTH,
-  BASE_HEIGHT,
-  HUD_BAR_HEIGHT,
-  HUD_BAR_HEIGHT_VAR,
-  SUPPLY_PANEL_HEIGHT_VAR,
-} from '../../src/renderer/constants.js';
+import { BASE_WIDTH, BASE_HEIGHT, HUD_BAR_HEIGHT } from '../../src/renderer/constants.js';
 
 vi.mock('pixi.js', async importOriginal => {
   const actual = await importOriginal();
@@ -29,9 +9,9 @@ vi.mock('pixi.js', async importOriginal => {
       this.scale = {
         x: 1,
         y: 1,
-        set: s => {
+        set: (s, y = s) => {
           this.scale.x = s;
-          this.scale.y = s;
+          this.scale.y = y;
         },
       };
       this.children = [];
@@ -44,6 +24,9 @@ vi.mock('pixi.js', async importOriginal => {
       return child;
     }
 
+    addChildAt(child, index) {
+      this.children.splice(index, 0, child);
+    }
     removeChild() {}
     destroy() {}
   }
@@ -55,7 +38,9 @@ vi.mock('pixi.js', async importOriginal => {
       this.ticker = { add() {}, remove() {} };
     }
 
-    async init() {}
+    async init({ canvas }) {
+      this.canvas = canvas;
+    }
     resize() {}
     destroy() {}
   }
@@ -121,79 +106,141 @@ describe('computeBoardLayout', () => {
     expect(Number.isFinite(layout.y)).toBe(true);
   });
 });
+describe('mounted playing viewport', () => {
+  let renderer;
+  let element;
+  let map;
+  let rect;
 
-describe('GameRenderer._resize() — the supply panel reservation', () => {
-  const root = () => document.documentElement;
-
+  beforeEach(async () => {
+    renderer = new GameRenderer();
+    await renderer.init(document.createElement('canvas'));
+    element = document.createElement('div');
+    rect = { left: 18, top: 76, width: 645, height: 420 };
+    element.getBoundingClientRect = () => rect;
+    renderer.hexGrid.bounds = { left: -3, top: 6, width: 984, height: 754 };
+    map = renderer.hexGrid.container;
+    map.scale.set(0.84);
+    map.x = 3;
+    map.y = 44;
+  });
   afterEach(() => {
-    root().style.removeProperty(HUD_BAR_HEIGHT_VAR);
-    root().style.removeProperty(SUPPLY_PANEL_HEIGHT_VAR);
-    vi.restoreAllMocks();
+    renderer.destroy();
     vi.unstubAllGlobals();
   });
 
-  const renderer = async ({ width = 390, height = 400 } = {}) => {
-    const instance = new GameRenderer();
-    await instance.init(document.createElement('canvas'));
-    instance.app.screen = { width, height };
-    instance.app.resize = () => {};
-    return instance;
-  };
+  it.each([
+    [18, 76, 645, 420],
+    [10, 156, 370, 396],
+    [8, 36, 534, 195],
+    [90, 80, 1231, 785],
+  ])(
+    'centers in the open rectangle (%i,%i,%i,%i) and inverts both scales for input',
+    (left, top, width, height) => {
+      rect = { left, top, width, height };
+      renderer.setBoardViewport(element);
+      const {
+        root,
+        hexGrid: { bounds },
+      } = renderer;
+      expect(root.scale.x).not.toBeCloseTo(root.scale.y);
+      const screen = (x, y) => [
+        root.x + root.scale.x * (map.x + map.scale.x * x),
+        root.y + root.scale.y * (map.y + map.scale.y * y),
+      ];
+      const [x1, y1] = screen(bounds.left, bounds.top);
+      const [x2, y2] = screen(bounds.left + bounds.width, bounds.top + bounds.height);
+      expect(x1).toBeGreaterThanOrEqual(left - 0.01);
+      expect(y1).toBeGreaterThanOrEqual(top - 0.01);
+      expect(x2).toBeLessThanOrEqual(left + width + 0.01);
+      expect(y2).toBeLessThanOrEqual(top + height + 0.01);
+      expect(x1 + x2).toBeCloseTo(2 * left + width);
+      expect(y1 + y2).toBeCloseTo(2 * top + height);
+      const local = renderer.screenToMap(...screen(132, 141));
+      expect(local.x).toBeCloseTo(132);
+      expect(local.y).toBeCloseTo(141);
+      expect(renderer.dice._scaleX).toBeCloseTo(root.scale.x * map.scale.x);
+      expect(renderer.dice._scaleY).toBeCloseTo(root.scale.y * map.scale.y);
+    }
+  );
 
-  it('reserves the band SupplyStatus published', async () => {
-    const instance = await renderer();
-    root().style.setProperty(SUPPLY_PANEL_HEIGHT_VAR, '92px');
-
-    instance._resize();
-
-    expect(instance.root.scale.x).toBeCloseTo(
-      computeBoardLayout({ ...SHORT, topReserve: 92, bottomReserve: HUD_BAR_HEIGHT }).scale
+  it('repositions the board and battle panel on a grid change and detaches on exit', () => {
+    const observe = vi.fn();
+    const disconnect = vi.fn();
+    let deliver;
+    vi.stubGlobal(
+      'ResizeObserver',
+      class {
+        constructor(callback) {
+          deliver = callback;
+        }
+        observe = observe;
+        disconnect = disconnect;
+      }
     );
-    expect(instance.root.y).toBeGreaterThanOrEqual(92);
+    const battle = vi.spyOn(renderer.battle, 'setViewport');
+    renderer.setBoardViewport(element);
+    expect(observe).toHaveBeenCalledWith(element);
+    expect(renderer.app.canvas.classList.contains('dw-in-play')).toBe(true);
+    const oldX = renderer.root.x;
+    rect = { ...rect, left: rect.left + 12 };
+    deliver();
+    expect(renderer.root.x).toBeCloseTo(oldX + 12);
+    expect(battle).toHaveBeenLastCalledWith(rect);
+    renderer.setBoardViewport(null);
+    expect(disconnect).toHaveBeenCalledOnce();
+    expect(renderer.app.canvas.classList.contains('dw-in-play')).toBe(false);
+    expect(battle).toHaveBeenLastCalledWith(null);
+    expect(renderer.root.scale.x).toBeCloseTo((BASE_HEIGHT - HUD_BAR_HEIGHT) / BASE_HEIGHT);
   });
 
-  /* No panel on screen is the ordinary case (the title board, the game-over
-     screen), and it reserves nothing — not a default height. */
-  it('reserves nothing at the top when no panel has published one', async () => {
-    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
-    const instance = await renderer();
-
-    instance._resize();
-
-    expect(instance.root.scale.x).toBeCloseTo(
-      computeBoardLayout({ ...SHORT, bottomReserve: HUD_BAR_HEIGHT }).scale
+  it('follows the below-board roll slot through resize and releases it on settlement', () => {
+    const unobserve = vi.fn();
+    let deliver;
+    vi.stubGlobal(
+      'ResizeObserver',
+      class {
+        constructor(callback) {
+          deliver = callback;
+        }
+        observe() {}
+        unobserve = unobserve;
+        disconnect() {}
+      }
     );
-    expect(warn).not.toHaveBeenCalled();
+    const place = vi.spyOn(renderer.battle, 'setViewport');
+    const slot = {
+      getBoundingClientRect: () => ({ ...rect, top: rect.top + rect.height, height: 76 }),
+    };
+    renderer.setBoardViewport(element);
+    renderer.setRollViewport(slot);
+    expect(place).toHaveBeenLastCalledWith(slot.getBoundingClientRect(), true);
+    rect = { ...rect, height: rect.height + 150 };
+    deliver();
+    expect(place).toHaveBeenLastCalledWith(slot.getBoundingClientRect(), true);
+    renderer.setRollViewport(null);
+    expect(unobserve).toHaveBeenCalledWith(slot);
+    expect(place).toHaveBeenLastCalledWith(rect);
   });
 
-  /* Same loud fallback as the bar height: a value that is not a px length is a
-     writer bug, and reserving `parseFloat('5rem')` would be a silent 5px band. */
-  it('falls back to nothing and warns once on a value that is not a px length', async () => {
-    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
-    const instance = await renderer();
-    root().style.setProperty(SUPPLY_PANEL_HEIGHT_VAR, '5rem');
-
-    instance._resize();
-    instance._resize();
-
-    expect(instance.root.scale.x).toBeCloseTo(
-      computeBoardLayout({ ...SHORT, bottomReserve: HUD_BAR_HEIGHT }).scale
-    );
-    expect(warn).toHaveBeenCalledTimes(1);
-    expect(warn.mock.calls[0][0]).toContain(SUPPLY_PANEL_HEIGHT_VAR);
-    expect(warn.mock.calls[0][0]).toContain('SupplyStatus');
+  it('gives a visible stack priority over the territory or water behind it', () => {
+    const dice = vi.spyOn(renderer.dice, 'hitTest').mockReturnValueOnce(8).mockReturnValue(0);
+    const land = vi.spyOn(renderer.hexGrid, 'hitTest').mockReturnValueOnce(3).mockReturnValue(0);
+    expect(renderer.hitTest(140, 120)).toBe(8);
+    expect(land).not.toHaveBeenCalled();
+    expect(renderer.hitTest(140, 120)).toBe(3);
+    expect(land.mock.calls[0]).toEqual(dice.mock.calls[1]);
+    expect(renderer.hitTest(0, 0)).toBe(0);
   });
 
-  /* Both bands at once — the real playing screen. */
-  it('reserves both ends together', async () => {
-    const instance = await renderer({ height: 844 });
-    root().style.setProperty(HUD_BAR_HEIGHT_VAR, '80px');
-    root().style.setProperty(SUPPLY_PANEL_HEIGHT_VAR, '92px');
-
-    instance._resize();
-
-    const expected = computeBoardLayout({ ...TALL, topReserve: 92, bottomReserve: 80 });
-    expect(instance.root.scale.x).toBeCloseTo(expected.scale);
-    expect(instance.root.y).toBeCloseTo(expected.y);
+  it('dims matching layers in group view and restores them together', () => {
+    const group = { ids: [2], links: [] };
+    const paint = vi.spyOn(renderer.hexGrid, 'setAttackPreview');
+    const pieces = vi.spyOn(renderer.dice, 'setGroup');
+    renderer.setAttackPreview(null, group, false);
+    expect(paint).toHaveBeenCalledWith(null, group, false);
+    expect(pieces).toHaveBeenLastCalledWith([2]);
+    renderer.setAttackPreview(null, null, true);
+    expect(pieces).toHaveBeenLastCalledWith(null);
   });
 });

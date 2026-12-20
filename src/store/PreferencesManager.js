@@ -9,10 +9,19 @@
 
 const STORAGE_KEY = 'dicewars_prefs';
 
+// Keep the existing saved values for the automatic view and plain counts.
+export const DICE_STYLES = {
+  Auto: 'dice',
+  Stacks: 'stacks',
+  Angled: 'angled',
+  'Face-on': 'face-on',
+  Number: 'number',
+};
+
 export const DEFAULTS = {
   theme: 'dark',
   colorBlindMode: false,
-  diceDisplayMode: 'dice', // 'dice' | 'number'
+  diceDisplayMode: DICE_STYLES.Auto,
   animationSpeed: 1,
   reducedMotion: 'system', // 'system' | 'on' | 'off'
   muted: false,
@@ -24,16 +33,23 @@ export const DEFAULTS = {
    * strip stays parked there.)
    */
   boardHints: 'on', // 'on' | 'off'
+  // Applies only to attack previews. Inspecting the largest group always shows its links.
+  showConnections: 'on', // 'on' | 'off'
+  rollOnReselect: 'on', // 'on' | 'off'
 };
+
+const isOnOff = value => value === 'on' || value === 'off';
 
 const VALIDATORS = {
   theme: v => typeof v === 'string' && ['dark', 'light'].includes(v),
   colorBlindMode: v => typeof v === 'boolean',
-  diceDisplayMode: v => typeof v === 'string' && ['dice', 'number'].includes(v),
+  diceDisplayMode: v => Object.values(DICE_STYLES).includes(v),
   animationSpeed: v => typeof v === 'number' && v > 0 && v <= 10,
   reducedMotion: v => typeof v === 'string' && ['system', 'on', 'off'].includes(v),
   muted: v => typeof v === 'boolean',
-  boardHints: v => typeof v === 'string' && ['on', 'off'].includes(v),
+  boardHints: isOnOff,
+  showConnections: isOnOff,
+  rollOnReselect: isOnOff,
 };
 
 /**

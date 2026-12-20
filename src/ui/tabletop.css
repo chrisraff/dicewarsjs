@@ -1,0 +1,1287 @@
+@font-face {
+  font-family: 'Lilita One';
+  font-weight: 400;
+  src: url('./fonts/lilita-one.woff2') format('woff2');
+  font-display: swap;
+}
+@font-face {
+  font-family: 'Nunito Sans';
+  font-weight: 200 1000;
+  src: url('./fonts/nunito-sans.woff2') format('woff2');
+  font-display: swap;
+}
+
+/* The transparent Pixi stage paints over the sea, under the DOM controls. */
+#pixi-canvas.dw-in-play {
+  background:
+    url('./sea.svg') 4% 24% / clamp(60px, 9vw, 128px) auto no-repeat,
+    url('./waves.svg') center / cover no-repeat,
+    radial-gradient(circle at 2px 2px, #9692dd20 1.2px, transparent 1.5px) 0 0 / 28px 28px,
+    radial-gradient(
+      ellipse at 34% 49%,
+      var(--ui-table-ocean),
+      color-mix(in srgb, var(--ui-table-ocean) 49%, var(--ui-body-bg)) 39%,
+      var(--ui-body-bg) 91%
+    );
+}
+
+:root {
+  --display: 'Lilita One', system-ui, sans-serif;
+  --copy: 'Nunito Sans', system-ui, sans-serif;
+  --control: color-mix(in srgb, var(--ui-table-rim) 68%, var(--ui-text));
+  --line: color-mix(in srgb, var(--ui-table-rim) 67%, var(--ui-table-base));
+  --panel: linear-gradient(150deg, var(--ui-table-surface), var(--ui-table-base) 76%);
+  --lift: inset 0 1.6px #ffffff12, 0 5px #12102254, 0 10px 24px #13112720;
+  --sub: var(--ui-table-muted);
+  --lilac: var(--ui-table-accent);
+  --gold: var(--ui-table-gold);
+}
+
+#app {
+  color: var(--ui-text);
+  font: 750 16px/1.3 var(--copy);
+  -webkit-font-smoothing: antialiased;
+  -webkit-tap-highlight-color: transparent;
+}
+.tt-screen {
+  height: 100%;
+  position: relative;
+}
+.tt-corner-settings {
+  position: absolute;
+  top: 12px;
+  right: 12px;
+  z-index: 1;
+  font-size: 18px;
+}
+.tt-message {
+  display: grid;
+  place-items: center;
+  min-height: 0;
+  height: 100%;
+  overflow-y: auto;
+  pointer-events: auto;
+  padding: 1em;
+  text-align: center;
+}
+.tt-message .tt-card {
+  padding: 1.5em;
+}
+.tt-message p:first-child,
+.tt-message p.tt-card {
+  font: 400 1.5em var(--display);
+}
+.tt-message p + * {
+  margin-top: 0.75rem;
+}
+
+:is(.preview-header h1, .dw-screen-title) {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.4em;
+  font: 400 2.42em/1.15 var(--display);
+  letter-spacing: -0.015em;
+}
+:is(.preview-header h1, .dw-screen-title)::before,
+:is(.preview-header h1, .dw-screen-title)::after {
+  content: '';
+  width: 0.46em;
+  aspect-ratio: 1;
+  background: var(--gold);
+  clip-path: polygon(50% 0, 63% 36%, 100% 50%, 63% 64%, 50% 100%, 37% 64%, 0 50%, 37% 36%);
+  rotate: 10deg;
+}
+:is(.preview-header h1, .dw-screen-title)::after {
+  rotate: -10deg;
+}
+
+.tt-card {
+  background: var(--panel);
+  border: 1px solid var(--ui-table-rim);
+  border-radius: 20px;
+  box-shadow: var(--lift);
+  min-width: 0;
+}
+.tt-button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 44px;
+  gap: 0.42em;
+  padding: 0.5em 1em;
+  color: var(--ui-text);
+  font: 400 20px/1.1 var(--display);
+  text-decoration: none;
+  border-radius: 0.6em;
+  background: color-mix(in srgb, var(--ui-text) 5%, transparent);
+  border: 1px solid var(--control);
+  box-shadow:
+    inset 0 2px #ffffff0f,
+    0 3px #15102950;
+  cursor: pointer;
+  touch-action: manipulation;
+}
+.tt-button.tt-small {
+  min-height: 40px;
+  font-size: 16px;
+}
+.tt-button .tt-icon {
+  width: 1.1em;
+  height: 1.1em;
+  stroke-width: 2.4;
+}
+.tt-button:focus-visible,
+.tt-settings .dw-set-die:focus-visible {
+  outline: 3px solid var(--ui-text);
+  outline-offset: 3px;
+}
+.tt-button:disabled {
+  opacity: 0.65;
+  cursor: default;
+}
+.tt-button:active:not(:disabled) {
+  transform: translateY(2px);
+}
+@media (hover: hover) {
+  .tt-button:hover:not(:disabled, .tt-gold) {
+    background: color-mix(in srgb, var(--lilac) 13%, transparent);
+    border-color: var(--lilac);
+  }
+  .tt-button.tt-gold:hover:not(:disabled) {
+    filter: brightness(1.07);
+  }
+}
+
+.dw-table {
+  --gap: clamp(12px, min(1.7vw, 2.35vh), 24px);
+  --side: clamp(222px, 29.2vw, 405px);
+  --inset: clamp(12px, min(2vw, 3vh), 28px);
+  --action: clamp(44px, min(6vw, 9vh), 76px);
+  --seat-tint: 45%;
+  position: relative;
+  display: grid;
+  height: 100%;
+  max-width: 1780px;
+  margin-inline: auto;
+  grid-template-columns: minmax(0, 1fr) var(--side);
+  grid-template-rows:
+    clamp(54px, min(7.5vw, 11vh), 96px) minmax(0, 1fr) clamp(40px, 4.5vw, 58px)
+    clamp(90px, min(11.5vw, 17vh), 143px);
+  column-gap: var(--gap);
+  padding: 0 var(--gap) var(--gap);
+  color: var(--ui-text);
+  font: 750 clamp(13px, min(1.6vw, 2.5vh), 21px) / 1.2 var(--copy);
+  font-variant-numeric: tabular-nums;
+}
+
+.dw-table:is([data-light], [data-wong]) {
+  --seat-tint: 28%;
+}
+.dw-table:is([data-light], [data-wong]) .tt-roster .tt-player[aria-current] {
+  outline: 2px solid var(--lilac);
+  outline-offset: -2px;
+}
+.dw-table :is(header, button, aside, dialog, .tt-dock) {
+  pointer-events: auto;
+}
+:where(.dw-table) button:where(:not(.dw-set-opt, .dw-set-die)) {
+  font: inherit;
+  color: inherit;
+  background: transparent;
+  border: 0;
+  cursor: pointer;
+  touch-action: manipulation;
+}
+.dw-table button:disabled,
+.dw-table button[aria-disabled='true'] {
+  cursor: default;
+}
+.dw-table :is(.tt-head, .tt-group, .tt-clear, .tt-action, .tt-roster) {
+  -webkit-tap-highlight-color: transparent;
+}
+.dw-table button:focus-visible {
+  outline: 3px solid var(--ui-text);
+  outline-offset: 3px;
+}
+.tt-icon {
+  display: block;
+  flex: none;
+  height: 1.25em;
+  width: 1.25em;
+}
+.tt-map {
+  grid-area: 2/1;
+  margin: 3px 0;
+  pointer-events: none;
+}
+.tt-label {
+  text-transform: uppercase;
+  display: block;
+  color: var(--sub);
+  font: 950 max(10px, 0.72em) / 1.2 var(--copy);
+  letter-spacing: 0.064em;
+}
+.tt-head,
+.tt-turn,
+.tt-name,
+.tt-group,
+.tt-guide,
+.tt-clear,
+.tt-action,
+.tt-round-button,
+.tt-home,
+.tt-rules,
+.tt-status,
+.tt-fighters,
+.tt-impact > div,
+.tt-stats header {
+  display: flex;
+  align-items: center;
+}
+.tt-head {
+  grid-area: 1/1;
+  gap: 0.85em;
+  padding-inline: 0.5em;
+  min-width: 0;
+}
+.tt-brand {
+  font: inherit;
+}
+.tt-home {
+  min-height: clamp(40px, 10vh, 44px);
+  border-radius: 0.5em;
+}
+.tt-logo {
+  display: flex;
+  transform: rotate(-3deg) skewX(-6deg);
+  filter: drop-shadow(0 0.08em #15132c);
+  font: 400 2.1em/0.94 var(--display);
+  letter-spacing: -0.025em;
+  text-transform: uppercase;
+  color: #fff7e1;
+  white-space: nowrap;
+}
+.tt-logo span {
+  paint-order: stroke fill;
+  -webkit-text-stroke: 0.085em #1c162e;
+  text-shadow:
+    0 0.09em #a288ae,
+    0 0.12em #160e2d;
+}
+.tt-logo span + span {
+  color: #ffcf44;
+  text-shadow:
+    0 0.09em #cb681e,
+    0 0.12em #160e2d;
+}
+.tt-round {
+  margin-right: auto;
+  font-size: 1.06em;
+  font-weight: 950;
+  margin-left: 0.2em;
+  border-left: 1px solid var(--ui-table-rim);
+  padding-left: 1em;
+}
+.tt-daily {
+  display: block;
+  font-size: 0.78em;
+  color: var(--lilac);
+}
+.dw-table .tt-round-button,
+.tt-settings .dw-set-die {
+  flex: none;
+  border-radius: 50%;
+  width: max(40px, 2.45em);
+  height: max(40px, 2.45em);
+  justify-content: center;
+  color: var(--ui-text);
+  border: 1px solid var(--ui-table-rim);
+  background: color-mix(in srgb, var(--ui-text) 6%, transparent);
+  font-size: inherit;
+}
+.tt-settings .dw-set-die svg {
+  height: 1.28em;
+  width: 1.28em;
+}
+.dw-table .tt-rules {
+  gap: 0.5em;
+  font-size: 0.96em;
+  font-weight: 880;
+  min-height: 40px;
+}
+/* Turn order and supply. The bottom of this column holds the End turn button,
+   which follows the board and roll button in keyboard order. */
+.tt-sidebar {
+  grid-area: 1/2/-1/3;
+  display: flex;
+  flex-direction: column;
+  gap: var(--inset);
+  min-height: 0;
+  margin-top: var(--gap);
+  padding: calc(1.2 * var(--inset)) var(--inset);
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 1.36em;
+  box-shadow: var(--lift);
+}
+.tt-sidebar[data-human] {
+  padding-bottom: calc(2.5 * var(--inset) + var(--action));
+}
+.tt-turn {
+  gap: 0.8em;
+}
+.tt-turn > div,
+.tt-name {
+  min-width: 0;
+}
+.tt-turn > div {
+  flex: 1;
+  container-type: inline-size;
+}
+.tt-turn h2,
+.tt-name > span:last-child,
+.tt-fighter b {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.tt-turn h2 {
+  font: 400 2.15em/1.1 var(--display);
+  letter-spacing: -0.015em;
+}
+.tt-sidebar:not([data-human]) .tt-turn h2 {
+  font-size: clamp(12px, 12.3cqi, 1.9em);
+}
+.tt-turn .tt-label {
+  margin-bottom: 0.18em;
+  color: var(--lilac);
+  font-size: max(0.76em, 10px);
+}
+.tt-badge {
+  width: 2em;
+  height: 2em;
+  display: inline-grid;
+  place-items: center;
+  flex: none;
+  background: var(--seat);
+  border-radius: 0.57em;
+  box-shadow:
+    inset 0 0.1em #ffffff50,
+    inset 0 -0.16em #20133733,
+    0 0.1em 0.08em #100d2921;
+}
+.tt-badge .tt-icon {
+  width: 1.16em;
+  height: 1.16em;
+}
+.tt-turn .tt-badge {
+  transform: rotate(-5deg);
+  font-size: 1.75em;
+  border-radius: 0.65em;
+}
+.tt-turn .tt-icon {
+  transform: rotate(5deg);
+}
+.dw-table .tt-group {
+  flex: none;
+  gap: 0.65em;
+  text-align: left;
+  background: color-mix(in srgb, var(--ui-table-base) 90%, var(--ui-body-bg));
+  border: 1px solid var(--line);
+  box-shadow:
+    0 2px #ffffff0e,
+    inset 0 2px 3px #18142d18;
+  border-radius: 0.85em;
+  padding: 0.8em 0.72em;
+}
+.tt-group .tt-icon:first-child {
+  color: var(--lilac);
+  font-size: 1.38em;
+}
+.tt-group .tt-icon:last-child {
+  color: var(--sub);
+  margin-left: auto;
+}
+.tt-group strong {
+  display: block;
+  font: 400 1.32em/1 var(--display);
+  margin-top: 0.15em;
+}
+.dw-table .tt-group[aria-pressed='true'] {
+  border-color: var(--lilac);
+  background: color-mix(in srgb, var(--lilac) 22%, var(--ui-table-base));
+}
+.dw-table .tt-roster {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+  text-align: left;
+  margin-inline: -0.25em;
+  border-radius: 0.55em;
+}
+.tt-player {
+  display: grid;
+  width: 100%;
+  grid-template-columns: minmax(0, 1fr) 2.55em 2.8em;
+  align-items: center;
+  padding-inline: 0.4em;
+  border-radius: 0.5em;
+  flex: 1;
+  min-height: 0;
+}
+.tt-roster .tt-player:not(.tt-label) {
+  max-height: 5.3em;
+  margin-block: auto;
+}
+.tt-player.tt-label {
+  flex: none;
+  padding: 0 0.56em 1.2em;
+  grid-template-columns: minmax(0, 1fr) 3.55em 3.88em;
+}
+.tt-player > :not(:first-child) {
+  text-align: center;
+}
+.tt-name {
+  gap: 0.53em;
+  font-weight: 880;
+}
+.tt-player b {
+  font: 400 1.3em var(--display);
+}
+.tt-player .tt-stock {
+  font: 780 1em var(--copy);
+  color: var(--sub);
+}
+.tt-player[aria-current] {
+  background: color-mix(in srgb, var(--lilac) 13%, transparent);
+  box-shadow: inset 0.17em 0 var(--seat);
+}
+.tt-player[aria-current] .tt-name {
+  color: var(--lilac);
+}
+.tt-player[data-target] .tt-name,
+.tt-fighter b {
+  color: color-mix(in srgb, var(--seat) var(--seat-tint), var(--ui-text));
+}
+.tt-player[data-target] .tt-badge {
+  outline: 0.1em solid var(--seat);
+  outline-offset: 0.13em;
+}
+.tt-stats {
+  position: fixed;
+  margin: auto;
+  background: var(--panel);
+  border: 1px solid var(--ui-table-rim);
+  border-radius: 20px;
+  box-shadow: var(--lift);
+  width: min(440px, 94vw);
+  max-height: min(90vh, calc(var(--dw-visible-height, 100dvh) - 32px));
+  color: var(--ui-text);
+  font: 800 clamp(14px, 3.5vw, 17px) var(--copy);
+}
+.tt-stats::backdrop {
+  background: var(--ui-scrim);
+}
+.tt-stats > div {
+  padding: 1em;
+}
+.tt-stats header {
+  justify-content: space-between;
+  margin-bottom: 1em;
+}
+.tt-stats h2 {
+  font: 400 1.7em var(--display);
+}
+.tt-stats .tt-player {
+  min-height: 3em;
+  grid-template-columns: minmax(0, 1fr) repeat(3, 15%);
+}
+.tt-stats .tt-name span:last-child {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.tt-stats .tt-label {
+  min-height: 1em;
+  padding-bottom: 0.5em;
+}
+.tt-stats p {
+  font-size: 0.9em;
+  margin-top: 1em;
+  color: var(--sub);
+}
+.tt-player[data-out] {
+  color: var(--sub);
+}
+.tt-out {
+  grid-column: 2/-1;
+}
+
+/* The preview and turn prompts share a fixed-height space. */
+.tt-dock {
+  grid-area: 4/1;
+  display: flex;
+  align-items: center;
+  gap: 1em;
+  padding: 0.7em 1.1em 0.9em;
+  background: linear-gradient(
+    145deg,
+    color-mix(in srgb, var(--ui-table-ocean) 44%, var(--ui-table-surface)),
+    var(--ui-table-surface) 75%
+  );
+  border: 1px solid var(--ui-table-rim);
+  box-shadow: var(--lift);
+  border-radius: 1.15em;
+}
+.tt-dock[data-rolling] {
+  background: color-mix(in srgb, var(--ui-table-surface) 7%, transparent);
+  gap: 0.55em;
+  padding: 0.35em 0.6em;
+}
+.tt-roll-zone {
+  height: 100%;
+  min-width: 0;
+  flex: 1.6;
+}
+.tt-dock[data-rolling] .tt-status {
+  margin-inline: 0.5em;
+}
+.tt-forecast {
+  display: grid;
+  align-items: center;
+  grid-template-columns: 1.07fr 0.94fr 0.99fr;
+  min-width: 0;
+  flex: 1;
+}
+.tt-fighters {
+  justify-content: space-evenly;
+  min-width: 0;
+  margin-left: -0.45em;
+  padding-right: 0.55em;
+}
+.tt-fighter {
+  min-width: 0;
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 0.18em;
+  container-type: inline-size;
+}
+.tt-fighter:first-child {
+  flex: 0.78;
+}
+.tt-fighter > svg {
+  width: 100%;
+  height: 3.35em;
+  flex: none;
+}
+.tt-fighter b {
+  max-width: 100%;
+  font-size: clamp(10px, 17.5cqi, 0.8em);
+  font-weight: 900;
+  line-height: 1.2;
+}
+.tt-fighters .tt-icon {
+  width: 1.25em;
+  color: var(--sub);
+  margin-top: -0.55em;
+}
+.tt-chance,
+.tt-impact {
+  display: flex;
+  justify-content: center;
+  flex-direction: column;
+  min-height: 4em;
+  padding-left: 1.15em;
+  border-left: 1px solid var(--ui-table-rim);
+  gap: 0.18em;
+}
+.tt-forecast .tt-label {
+  white-space: nowrap;
+}
+.tt-forecast strong {
+  font: 400 2.18em/1 var(--display);
+}
+.tt-meter {
+  display: block;
+  width: 86%;
+  height: 0.42em;
+  border-radius: 1em;
+  overflow: hidden;
+  margin-top: 0.15em;
+  box-shadow: 0 1px 1px #17102988;
+}
+.tt-meter i {
+  display: block;
+  height: 100%;
+  border-right: 2px solid var(--ui-table-base);
+}
+.tt-impact {
+  gap: 0.38em;
+}
+.tt-impact > div {
+  gap: 0.38em;
+}
+.tt-impact strong {
+  font-size: 2em;
+}
+.tt-impact strong + .tt-icon {
+  width: 1.1em;
+  color: var(--sub);
+  stroke-width: 2.85;
+}
+.tt-impact strong:last-of-type,
+.tt-status > .tt-icon {
+  color: var(--gold);
+}
+.tt-impact small {
+  font-size: 0.82em;
+  line-height: 1.05;
+}
+.tt-status {
+  min-width: 0;
+  gap: 0.9em;
+  flex: 1;
+  margin-inline: 1em;
+}
+.tt-status > .tt-icon {
+  font-size: 1.48em;
+}
+.tt-status strong {
+  font: 400 1.55em/1.12 var(--display);
+}
+.tt-status p {
+  font-size: 0.94em;
+  color: var(--sub);
+  margin-top: 0.28em;
+}
+.tt-income {
+  display: none;
+}
+.tt-guide {
+  grid-area: 3/1;
+  gap: 2em;
+  padding: 0 0.45em 0.45em 1em;
+  color: var(--sub);
+  font-size: max(12px, 0.83em);
+}
+.tt-guide span {
+  display: flex;
+  align-items: center;
+  gap: 0.55em;
+}
+.tt-guide span::before {
+  content: '';
+  width: 2.4em;
+  border-top: 0.25em solid var(--lilac);
+  border-radius: 2px;
+}
+.tt-guide .tt-bridge::before {
+  border-top: 0.26em dashed var(--gold);
+}
+.dw-table .tt-clear {
+  color: var(--ui-text);
+  background: color-mix(in srgb, var(--ui-table-base) 72%, transparent);
+  border: 1px solid var(--ui-table-rim);
+  border-radius: 0.7em;
+  margin-left: auto;
+  font-weight: 850;
+  gap: 0.22em;
+  padding: 0 0.78em;
+  min-height: 36px;
+  justify-content: center;
+}
+.tt-clear .tt-icon {
+  height: 1em;
+  width: 1em;
+}
+.dw-table .tt-action {
+  justify-content: center;
+  flex: none;
+  width: 26.5%;
+  gap: 0.38em;
+  height: var(--action);
+  font: 400 1.43em/1 var(--display);
+  white-space: nowrap;
+  border-radius: 0.56em;
+  background: linear-gradient(
+    color-mix(in srgb, var(--ui-table-rim) 45%, var(--ui-table-surface)),
+    var(--ui-table-surface)
+  );
+  border: 1px solid var(--ui-table-rim);
+  box-shadow:
+    inset 0 2px #ffffff19,
+    0 3px #17152e66;
+}
+.dw-table .tt-gold,
+.dw-preview .tt-gold,
+.tt-button.tt-gold,
+.dw-home .home-primary {
+  background: linear-gradient(#ffdf62, #ffc338);
+  color: #34233e;
+  border: 0;
+  box-shadow:
+    0 0.2em #ba6019,
+    0 0.32em 0.15em #15102970,
+    inset 0 0.11em #fff5b5;
+}
+.tt-action .tt-icon {
+  width: 1.14em;
+  height: 1.14em;
+  stroke-width: 2.45;
+}
+.dw-table :is(.tt-round-button, .tt-rules, .tt-settings .dw-set-die, .tt-clear, .tt-action) {
+  border-color: var(--control);
+}
+.dw-table .dw-end-turn {
+  position: absolute;
+  right: calc(var(--gap) + var(--inset));
+  bottom: calc(var(--gap) + var(--inset) * 1.32);
+  width: calc(var(--side) - 2 * var(--inset));
+  font-size: 1.36em;
+  z-index: 1;
+}
+.dw-end-turn[aria-disabled='true'] {
+  opacity: 0.55;
+}
+@media (hover: hover) {
+  .dw-table
+    :is(
+      .tt-action,
+      .tt-clear,
+      .tt-round-button,
+      .tt-home,
+      .tt-rules,
+      .tt-group,
+      .dw-set-die
+    ):hover:not(:disabled, [aria-disabled='true']) {
+    filter: brightness(1.09);
+  }
+  .dw-table .tt-roster:hover {
+    background: color-mix(in srgb, var(--ui-text) 5%, transparent);
+  }
+}
+.tt-home:active,
+.dw-table .tt-action:active:not([aria-disabled='true']) {
+  translate: 0 2px;
+}
+@media (pointer: coarse) {
+  .dw-table .tt-clear {
+    min-height: 40px;
+  }
+}
+
+/* Short landscape windows keep both actions visible beside the preview. */
+@media (min-width: 761px) and (max-height: 640px), (min-width: 460px) and (max-height: 480px) {
+  .dw-table {
+    --inset: clamp(8px, 2.4vh, 15px);
+    --gap: clamp(7px, 2vh, 13px);
+    --action: clamp(40px, 10.5vh, 52px);
+    --side: clamp(174px, 27vw, 310px);
+    grid-template-rows: clamp(42px, 10vh, 59px) minmax(0, 1fr) 40px clamp(65px, 15vh, 91px);
+    font-size: clamp(11px, min(1.6vw, 3.2vh), 16px);
+  }
+  .tt-sidebar {
+    gap: var(--inset);
+  }
+  .tt-turn .tt-badge {
+    font-size: 1.4em;
+  }
+  .tt-turn h2 {
+    font-size: 1.75em;
+  }
+  .dw-table .tt-group {
+    padding: 0.38em 0.55em;
+    min-height: 40px;
+  }
+  .tt-roster .tt-player.tt-label {
+    padding-bottom: 0.25em;
+  }
+  .tt-roster .tt-badge {
+    font-size: min(0.96em, 3.2vh);
+  }
+  .tt-roster[data-many] .tt-badge {
+    font-size: min(0.88em, 2.45vh);
+  }
+  .tt-roster[data-many] .tt-player:not(.tt-label) {
+    font-size: min(1em, 3.4vh);
+  }
+  .tt-guide {
+    padding-block: 0;
+  }
+  .dw-table .tt-clear {
+    position: relative;
+  }
+  .tt-fighter > svg {
+    height: 2.8em;
+  }
+  .tt-forecast strong {
+    font-size: 1.84em;
+  }
+  .tt-chance,
+  .tt-impact {
+    min-height: 0;
+  }
+  .tt-dock {
+    padding: 0.36em 0.9em 0.64em;
+  }
+}
+@media (max-width: 930px) and (min-width: 460px), (max-height: 430px) {
+  .tt-dock {
+    gap: 0.5em;
+  }
+  .tt-forecast .tt-label {
+    letter-spacing: 0;
+    font-size: max(9px, 0.7em);
+  }
+  .tt-chance,
+  .tt-impact {
+    padding-left: 0.6em;
+  }
+  .tt-impact > div {
+    gap: 0.23em;
+  }
+  .tt-impact small {
+    max-width: 2em;
+  }
+  .tt-fighters {
+    padding-right: 0.38em;
+  }
+  .tt-fighters .tt-icon {
+    width: 1em;
+  }
+}
+@media (min-width: 460px) and (max-height: 445px) {
+  .tt-turn .tt-label,
+  .tt-group .tt-label {
+    display: none;
+  }
+  .tt-turn .tt-badge {
+    font-size: 1.15em;
+  }
+  .tt-head {
+    gap: 0.45em;
+  }
+  .tt-group strong {
+    margin: 0;
+  }
+  .tt-turn h2 {
+    font-size: 1.65em;
+  }
+  .tt-sidebar {
+    padding-top: var(--inset);
+  }
+  .tt-sidebar[data-human] {
+    padding-bottom: calc(var(--action) + 2 * var(--inset));
+  }
+}
+@media (min-width: 460px) and (max-width: 720px) and (max-height: 480px) {
+  .dw-table {
+    font-size: 11px;
+    --side: 166px;
+  }
+  .tt-head .tt-logo {
+    font-size: 1.8em;
+  }
+  .tt-rules span,
+  .tt-dock .tt-action .tt-icon {
+    display: none;
+  }
+  .tt-head .tt-rules {
+    width: 40px;
+    justify-content: center;
+  }
+  .tt-forecast {
+    grid-template-columns: 1fr 0.87fr 1.1fr;
+  }
+  .tt-roster .tt-player:not(.tt-label) {
+    grid-template-columns: minmax(0, 1fr) 2.25em 2.5em;
+    padding-inline: 0.25em;
+  }
+  .tt-fighter:first-child {
+    flex: 0.58;
+  }
+  .tt-forecast .tt-label {
+    font-size: 8px;
+  }
+  .tt-impact .tt-icon {
+    width: 0.85em;
+  }
+}
+
+@media (min-width: 460px) and (max-width: 590px) and (max-height: 480px) {
+  .dw-table {
+    --side: 144px;
+    --inset: 6px;
+    --gap: 6px;
+  }
+  .tt-dock {
+    padding-inline: 0.55em;
+  }
+  .tt-fighters .tt-icon {
+    display: none;
+  }
+  .tt-fighter:first-child {
+    flex: 0.48;
+  }
+  .tt-fighter b {
+    font-size: 9px;
+    letter-spacing: -0.03em;
+  }
+  .tt-dock .tt-action:not(.dw-end-turn) {
+    width: 23%;
+  }
+  .tt-forecast .tt-label {
+    font-size: 7.8px;
+  }
+  .tt-impact small {
+    font-size: 0.72em;
+  }
+  .tt-forecast strong {
+    font-size: 1.55em;
+  }
+  .tt-head {
+    gap: 0.4em;
+    padding-inline: 0;
+  }
+  /* In narrow landscape the header alone cannot fit the dropdown. Align
+     its right edge with the roster so the labels stay on screen. */
+  .tt-head .dw-set-panel {
+    right: calc(0px - var(--side) - var(--gap));
+    transform-origin: 60% top;
+  }
+  .dw-table[data-daily] .tt-logo {
+    font-size: 1.54em;
+  }
+  .tt-group .tt-icon:last-child {
+    display: none;
+  }
+  .dw-table .tt-roster .tt-player:not(.tt-label) {
+    font-size: 10px;
+  }
+  .tt-roster .tt-name {
+    gap: 0.3em;
+  }
+  .tt-roster .tt-label {
+    font-size: 8px;
+  }
+  .tt-turn {
+    gap: 0.45em;
+  }
+  .tt-guide {
+    gap: 1em;
+    font-size: 10.5px;
+  }
+}
+@media (min-width: 460px) and (max-height: 350px) {
+  .dw-table .tt-roster[data-many] {
+    display: grid;
+    grid-template-columns: repeat(4, 1fr);
+    gap: 0.3em;
+  }
+  .tt-roster[data-many] .tt-name span:last-child,
+  .tt-roster[data-many] .tt-stock,
+  .tt-roster[data-many] .tt-label {
+    display: none;
+  }
+  .tt-roster[data-many] .tt-player:not(.tt-label) {
+    margin-block: 0;
+    display: flex;
+    flex-direction: column;
+    justify-content: center;
+    gap: 0.25em;
+  }
+  .tt-roster[data-many] .tt-badge {
+    font-size: 1.05em;
+  }
+}
+
+/* The tablet/phone layout reuses every control and its tab position. */
+@media (max-width: 459px),
+  (max-width: 760px) and (min-height: 481px),
+  (orientation: portrait) and (max-width: 1024px) and (min-height: 481px) {
+  #pixi-canvas.dw-in-play {
+    background-position:
+      6% 29%,
+      center,
+      0 0,
+      center;
+  }
+  .dw-table {
+    --gap: clamp(9px, 3vw, 22px);
+    --action: clamp(44px, min(13.7vw, 7.4vh), 66px);
+    --pad: clamp(9px, 3.2vw, 24px);
+    grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+    grid-template-rows:
+      clamp(48px, min(16vw, 8.4vh), 82px) clamp(40px, min(13vw, 6.85vh), 68px)
+      clamp(43px, min(12vw, 6.4vh), 64px) minmax(0, 1fr) clamp(140px, min(42.9vw, 22.5vh), 209px);
+    column-gap: 0;
+    padding-bottom: max(var(--gap), env(safe-area-inset-bottom), 15px);
+    font-size: clamp(12px, min(3.7vw, 2.15vh), 20px);
+  }
+  .tt-head {
+    grid-area: 1/1/2/-1;
+    gap: 0.68em;
+    padding-inline: 0.32em;
+  }
+  .tt-logo {
+    font-size: 2em;
+  }
+  .tt-round {
+    border: 0;
+    margin-left: 0;
+    padding-left: 0;
+    font-size: 0.94em;
+  }
+  .dw-table[data-daily] .tt-logo {
+    font-size: 1.54em;
+  }
+  .tt-rules span {
+    display: none;
+  }
+  .dw-table .tt-rules {
+    flex: none;
+    border: 1px solid var(--ui-table-rim);
+    border-radius: 50%;
+    background: color-mix(in srgb, var(--ui-text) 6%, transparent);
+    width: max(40px, 2.45em);
+    height: max(40px, 2.45em);
+    justify-content: center;
+    font-size: inherit;
+  }
+  .tt-sidebar {
+    display: contents;
+  }
+  .dw-table .tt-roster {
+    grid-area: 2/1/3/-1;
+    flex-direction: row;
+    gap: 0.45em;
+    margin: 0.25em;
+  }
+  .tt-roster .tt-player:not(.tt-label) {
+    margin-block: 0;
+  }
+  .tt-roster .tt-player {
+    display: flex;
+    min-width: 0;
+    align-items: center;
+    justify-content: center;
+    gap: 0.5em;
+    background: color-mix(in srgb, var(--ui-text) 5%, transparent);
+    padding: 0;
+    border-radius: 0.65em;
+  }
+  .tt-roster .tt-player[aria-current] {
+    box-shadow: inset 0 0 0 2px var(--seat);
+    background: color-mix(in srgb, var(--seat) 15%, transparent);
+  }
+  .tt-roster .tt-label,
+  .tt-roster .tt-name > span:last-child,
+  .tt-roster .tt-stock,
+  .tt-turn .tt-label,
+  .tt-turn .tt-badge,
+  .tt-group .tt-icon:last-child,
+  .tt-group .tt-label,
+  .tt-guide span,
+  .dw-end-turn .tt-icon,
+  .tt-status > .tt-icon {
+    display: none;
+  }
+  .tt-roster[data-many] {
+    gap: 0.25em;
+    margin: 0;
+  }
+  .tt-roster[data-many] .tt-player {
+    flex-direction: column;
+    gap: 0.14em;
+  }
+  .tt-roster[data-many] .tt-badge {
+    font-size: 0.78em;
+  }
+  .tt-roster[data-many] b {
+    font-size: 1.06em;
+    line-height: 1;
+  }
+  .tt-turn {
+    grid-area: 3/1;
+    padding-left: 0.35em;
+  }
+  .tt-turn h2 {
+    font-size: 1.47em;
+  }
+  .dw-table .tt-group {
+    grid-area: 3/2;
+    align-self: center;
+    height: 40px;
+    box-shadow: none;
+    background: transparent;
+    border: 1px solid transparent;
+    gap: 0.25em;
+    color: var(--lilac);
+    padding: 0.4em;
+  }
+  .tt-group .tt-icon:first-child {
+    font-size: 1em;
+  }
+  .tt-group strong {
+    font: 900 0.95em var(--copy);
+    margin: 0;
+  }
+  .tt-guide {
+    grid-area: 3/3;
+    padding: 0 0.36em 0 0;
+    font-size: 0.9em;
+  }
+  .tt-map {
+    grid-area: 4/1/5/-1;
+    margin: 3px 0 var(--gap);
+  }
+  .tt-dock {
+    grid-area: 5/1/6/-1;
+    display: grid;
+    align-items: stretch;
+    grid-template-columns: minmax(0, 1fr) 35%;
+    grid-template-rows: 1fr;
+    padding: 0.55em var(--pad) var(--gap);
+    column-gap: 0.7em;
+    row-gap: 0.6em;
+    border-radius: 1.3em;
+  }
+  .tt-dock[data-acting] {
+    grid-template-rows: minmax(0, 1fr) var(--action);
+  }
+  .tt-roll-zone {
+    grid-area: 1/1/2/-1;
+  }
+  .tt-dock[data-rolling] {
+    grid-template-rows: minmax(0, 1fr) var(--action);
+    padding: 0.45em var(--pad) var(--gap);
+  }
+  .tt-dock[data-rolling] .tt-status {
+    grid-area: 2/1;
+    margin: 0;
+  }
+  .tt-dock[data-rolling]:not([data-acting]) .tt-status {
+    grid-column: 1/-1;
+  }
+  .tt-dock[data-rolling] .tt-status p {
+    display: none;
+  }
+  .tt-forecast {
+    grid-area: 1/1/2/-1;
+    grid-template-columns: 1.06fr 0.87fr 1.07fr;
+  }
+  .tt-forecast .tt-label {
+    font-size: max(9px, 0.7em);
+    letter-spacing: 0.02em;
+  }
+  .tt-fighter > svg {
+    height: 3.15em;
+  }
+  .tt-fighter:first-child {
+    flex: 0.62;
+  }
+  .tt-fighters {
+    padding-right: 0.36em;
+    margin-left: -0.45em;
+  }
+  .tt-fighters .tt-icon {
+    width: 1.05em;
+  }
+  .tt-chance,
+  .tt-impact {
+    padding-left: 0.7em;
+    min-height: 3.6em;
+    gap: 0.24em;
+  }
+  .tt-forecast strong {
+    font-size: 2em;
+  }
+  .tt-impact > div {
+    gap: 0.3em;
+  }
+  .tt-impact small {
+    font-size: 0.86em;
+    max-width: 2em;
+  }
+  .dw-table .tt-action,
+  .dw-table .tt-dock .tt-clear {
+    width: auto;
+    height: 100%;
+    font-size: 1.52em;
+  }
+  .dw-table .tt-dock .tt-clear {
+    margin: 0;
+    font-size: 1.2em;
+  }
+  /* Never put End turn under the spot a player just tapped to roll or
+     clear. A fast second tap must not spend the rest of their turn. */
+  .dw-table .dw-end-turn {
+    position: static;
+    grid-area: 2/2;
+    font-size: 1.27em;
+  }
+  .tt-income {
+    grid-area: 2/1;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 0.5em;
+    color: var(--lilac);
+  }
+  .tt-status {
+    text-align: center;
+    justify-content: center;
+    grid-column: 1/-1;
+    margin: 0;
+  }
+  .tt-status strong {
+    font-size: 1.5em;
+    line-height: 1;
+  }
+  .tt-status p {
+    margin-top: 0.4em;
+    font-size: 0.94em;
+    text-wrap: balance;
+  }
+}
+@media (max-width: 420px) {
+  .tt-head {
+    gap: 1.65vw;
+    padding-inline: 0;
+  }
+  .tt-logo {
+    font-size: 6.6vw;
+  }
+  .tt-round {
+    font-size: 3.25vw;
+  }
+  .tt-fighter b {
+    letter-spacing: -0.02em;
+  }
+  .tt-impact > div {
+    gap: 0.25em;
+  }
+  .tt-forecast .tt-label {
+    font-size: 2.52vw;
+  }
+}
+@media (max-width: 370px) {
+  .tt-logo {
+    font-size: 5.9vw;
+  }
+  .tt-roster .tt-badge {
+    font-size: 0.85em;
+  }
+  .tt-impact strong {
+    font-size: 1.8em;
+  }
+  .tt-turn h2 {
+    font-size: 1.32em;
+  }
+  .tt-forecast .tt-label {
+    letter-spacing: 0;
+  }
+}

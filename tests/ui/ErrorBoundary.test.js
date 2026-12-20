@@ -2,10 +2,10 @@
 /**
  * ErrorBoundary recovery-UI tests (issue #93).
  *
- * The boundary has two recovery modes. A generic render error offers "Try Again" (reset +
+ * The boundary has two recovery modes. A generic render error offers "Try again" (reset +
  * re-render), which recovers when the failure was transient. A dynamic-import / chunk-load
  * failure — the Arena/Tournament code-split chunks (issue #51) failing to fetch — offers a
- * full page reload instead, because preact's `lazy` caches the rejection so "Try Again"
+ * full page reload instead, because preact's `lazy` caches the rejection so "Try again"
  * would re-throw the same cached error forever; only a reload re-fetches the chunk.
  */
 import { h, render } from 'preact';
@@ -75,12 +75,12 @@ describe('ErrorBoundary', () => {
   it('shows the generic recovery UI for an ordinary error', () => {
     renderBoundary(h(Boom, { error: new Error('kaboom') }));
     expect(container.textContent).toContain('Something went wrong');
-    expect(container.querySelector('button').textContent).toBe('Try Again');
+    expect(container.querySelector('button').textContent).toBe('Try again');
     // ...and does NOT cross-contaminate with the chunk-load reload affordance.
     expect(container.textContent).not.toContain('Reload');
   });
 
-  it('recovers via Try Again once the child stops throwing', () => {
+  it('recovers via Try again once the child stops throwing', () => {
     let shouldThrow = true;
     function Flaky() {
       if (shouldThrow) throw new Error('transient');
@@ -106,10 +106,10 @@ describe('ErrorBoundary', () => {
           ),
         })
       );
-      // No "Try Again" (it would re-throw the cached rejection forever); a Reload instead.
+      // No "Try again" (it would re-throw the cached rejection forever); a Reload instead.
       const btn = container.querySelector('button');
       expect(btn.textContent).toBe('Reload');
-      expect(container.textContent).toContain('reload');
+      expect(container.textContent).toContain('Reload');
 
       act(() => btn.click());
       expect(reload).toHaveBeenCalledTimes(1);

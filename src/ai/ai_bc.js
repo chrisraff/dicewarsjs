@@ -17,12 +17,8 @@
  * @module ai/ai_bc
  */
 
-import {
-  assertPolicyEncodingCompatible,
-  encodeObservationForInference,
-} from '../arena/encodeObservation.js';
-
-import { argmax, forward } from './bcForward.js';
+import { assertPolicyEncodingCompatible } from '../arena/encodeObservation.js';
+import { makePolicyBot } from './makePolicyBot.js';
 import { BC_POLICY } from './bcPolicyWeights.js';
 
 /*
@@ -34,8 +30,6 @@ import { BC_POLICY } from './bcPolicyWeights.js';
  * ignores the appended tail (weights drive the loop bounds).
  */
 assertPolicyEncodingCompatible(BC_POLICY, 'ai_bc');
-
-const CTX = { maxAreas: BC_POLICY.config.maxAreas };
 
 /**
  * Build a BC bot, optionally with an inference-time STOP-logit bias.
@@ -66,38 +60,7 @@ const CTX = { maxAreas: BC_POLICY.config.maxAreas };
  * @returns {(botState: import('../arena/types.js').BotState) => ({ from: number, to: number } | null)}
  */
 export function makeBC({ stopBias = 0, onDecision, policy = BC_POLICY } = {}) {
-  /*
-   * A candidate policy must be runnable against the live encoder's feature layout,
-   * exactly like the deployed default checked at import — an incompatible policy
-   * would silently read mis-columned (or missing → NaN) tensors.
-   */
-  assertPolicyEncodingCompatible(policy, 'makeBC');
-  const ctx = policy === BC_POLICY ? CTX : { maxAreas: policy.config.maxAreas };
-  return function bc(botState) {
-    const encoded = encodeObservationForInference(botState, ctx);
-    const { logits } = forward(policy, encoded);
-
-    /*
-     * The encoder appends exactly one trailing STOP edge (moves[last] === null), so the
-     * STOP logit is the last one. Assert that invariant before shifting it, so a future
-     * encoder change biases nothing silently rather than mis-steering a real attack edge.
-     */
-    const stopIdx = logits.length - 1;
-    if (encoded.moves[stopIdx] !== null) {
-      throw new Error(
-        'makeBC: trailing edge is not STOP (moves[last] !== null) — encoder layout changed.'
-      );
-    }
-    logits[stopIdx] -= stopBias;
-
-    /*
-     * moves[i] is {from,to} for an attack, null for the STOP edge — so argmax → STOP
-     * naturally returns null (end turn). No masking needed: every edge is legal.
-     */
-    const choice = argmax(logits);
-    if (onDecision) onDecision(choice === stopIdx);
-    return encoded.moves[choice];
-  };
+  return makePolicyBot({ policy, stopBias, onDecision });
 }
 
 /**

@@ -2,10 +2,10 @@
 /**
  * QuitConfirm tests
  *
- * Covers the "Abandon this game?" gate between the in-game QUIT control and
+ * Covers the "Abandon this game?" gate between the in-game logo and
  * goToTitle (#181): the dialog only exists while the store says so, Escape
  * opens and closes it, the safe answer takes focus, and every dismissal path
- * (KEEP PLAYING, Escape, backdrop) cancels rather than quits.
+ * (Keep playing, Escape, backdrop) cancels rather than quits.
  */
 
 import { h, render } from 'preact';
@@ -14,7 +14,7 @@ import { QuitConfirm } from '../../src/ui/QuitConfirm.jsx';
 import { createGameStore } from '../../src/store/GameStore.js';
 
 let container;
-/** Stand-in for the HUD's QUIT button — whatever had focus before the dialog. */
+/** Stand-in for the in-game logo — whatever had focus before the dialog. */
 let opener;
 
 function renderConfirm(overrides = {}) {
@@ -95,8 +95,10 @@ describe('QuitConfirm', () => {
     expect(el.getAttribute('aria-modal')).toBe('true');
     const heading = container.querySelector(`#${el.getAttribute('aria-labelledby')}`);
     expect(heading.textContent).toMatch(/abandon this game/i);
-    expect(buttonByText('QUIT')).toBeTruthy();
-    expect(buttonByText('KEEP PLAYING')).toBeTruthy();
+    const description = document.getElementById(el.getAttribute('aria-describedby'));
+    expect(description.textContent).toMatch(/discarded/i);
+    expect(buttonByText('Quit')).toBeTruthy();
+    expect(buttonByText('Keep playing')).toBeTruthy();
     /*
      * The card is a focus target itself, so that pressing its unfocusable
      * chrome (the title, the body copy, the gap between the buttons) lands
@@ -107,19 +109,19 @@ describe('QuitConfirm', () => {
     expect(el.getAttribute('tabindex')).toBe('-1');
   });
 
-  it('QUIT confirms', () => {
+  it('Quit confirms', () => {
     const { onConfirm, onCancel } = renderConfirm({ quitConfirmOpen: true });
 
-    act(() => buttonByText('QUIT').click());
+    act(() => buttonByText('Quit').click());
 
     expect(onConfirm).toHaveBeenCalledTimes(1);
     expect(onCancel).not.toHaveBeenCalled();
   });
 
-  it('KEEP PLAYING cancels and dismisses the dialog', () => {
+  it('Keep playing cancels and dismisses the dialog', () => {
     const { onConfirm, onCancel } = renderConfirm({ quitConfirmOpen: true });
 
-    act(() => buttonByText('KEEP PLAYING').click());
+    act(() => buttonByText('Keep playing').click());
 
     expect(onCancel).toHaveBeenCalledTimes(1);
     expect(onConfirm).not.toHaveBeenCalled();
@@ -159,14 +161,14 @@ describe('QuitConfirm', () => {
     expect(dialog()).toBeNull();
   });
 
-  it('focuses KEEP PLAYING on open and hands focus back on close', () => {
+  it('focuses Keep playing on open and hands focus back on close', () => {
     opener = document.createElement('button');
     document.body.appendChild(opener);
     opener.focus();
 
     const { store } = renderConfirm();
     act(() => store.setState({ quitConfirmOpen: true }));
-    expect(document.activeElement).toBe(buttonByText('KEEP PLAYING'));
+    expect(document.activeElement).toBe(buttonByText('Keep playing'));
 
     act(() => store.setState({ quitConfirmOpen: false }));
     expect(document.activeElement).toBe(opener);
@@ -174,8 +176,8 @@ describe('QuitConfirm', () => {
 
   it('keeps Tab inside the dialog', () => {
     renderConfirm({ quitConfirmOpen: true });
-    const keep = buttonByText('KEEP PLAYING');
-    const quit = buttonByText('QUIT');
+    const keep = buttonByText('Keep playing');
+    const quit = buttonByText('Quit');
 
     /*
      * The focus assertions alone can't see a lost preventDefault() — jsdom
@@ -210,20 +212,20 @@ describe('QuitConfirm', () => {
     // Neither button is the current stop, so Tab starts the cycle at the safe
     // answer and Shift+Tab enters it from the other end.
     expect(pressTab().defaultPrevented).toBe(true);
-    expect(document.activeElement).toBe(buttonByText('KEEP PLAYING'));
+    expect(document.activeElement).toBe(buttonByText('Keep playing'));
 
     act(() => dialog().focus());
     expect(pressTab(true).defaultPrevented).toBe(true);
-    expect(document.activeElement).toBe(buttonByText('QUIT'));
+    expect(document.activeElement).toBe(buttonByText('Quit'));
   });
 
   it('drops the entrance animation when reduced motion is on', () => {
     renderConfirm({ quitConfirmOpen: true, preferences: { reducedMotion: 'on' } });
-    expect(dialog().className).toBe('');
+    expect(dialog().className).not.toContain('tt-popup-anim');
   });
 
   it('plays the entrance otherwise', () => {
     renderConfirm({ quitConfirmOpen: true, preferences: { reducedMotion: 'system' } });
-    expect(dialog().className).toContain('dw-quit-card-anim');
+    expect(dialog().className).toContain('tt-popup-anim');
   });
 });

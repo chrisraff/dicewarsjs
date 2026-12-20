@@ -16,9 +16,27 @@
  * @module ui/hooks/useAnnouncer
  */
 
-import { useState, useEffect } from 'preact/hooks';
+import { useState, useEffect, useRef } from 'preact/hooks';
+import { formatWinChance } from '../../game/attackPreview.js';
 import { useGameStore } from './useGameStore.js';
 import { spokenName, diceCount } from '../spokenName.js';
+
+/** Speak the same rounded odds and turn-end income as the preview panel. */
+function describePreview(preview, rollOnReselect) {
+  const { from, to, attackerDice, defenderDice, probability } = preview;
+  const { currentReinforcements: now, projectedReinforcements: after } = preview;
+  // Readers can omit the punctuation in <1% or >99%.
+  const chance = formatWinChance(probability).replace('<', 'less than ').replace('>', 'over ');
+  const reward =
+    now === after ? `stay at ${diceCount(now)}` : `rise from ${now} to ${diceCount(after)}`;
+  const action = rollOnReselect
+    ? 'Select this target again to attack, or press Tab to reach Roll dice.'
+    : 'Choose another target or press Tab to reach Roll dice.';
+  return (
+    `Preview. Territory ${from} with ${diceCount(attackerDice)} against territory ${to} with ${diceCount(defenderDice)}. ` +
+    `Your chance to win is ${chance}. On a win, reinforcements ${reward}. ${action}`
+  );
+}
 
 /**
  * @param {Object} store - GameStore instance
@@ -26,6 +44,8 @@ import { spokenName, diceCount } from '../spokenName.js';
  */
 export function useAnnouncer(store) {
   const [announcement, setAnnouncement] = useState('');
+  const pendingRoll = useRef(null);
+  const rolling = useGameStore(store, s => s.animationPhase === 'battle');
 
   const screen = useGameStore(store, s => s.screen);
   const awaitingInput = useGameStore(store, s => s.awaitingInput);
@@ -35,6 +55,12 @@ export function useAnnouncer(store) {
   const playerNames = useGameStore(store, s => s.playerNames);
   const selectedFrom = useGameStore(store, s => s.selectedFrom);
   const selectedTo = useGameStore(store, s => s.selectedTo);
+  const attackPreview = useGameStore(store, s => s.attackPreview);
+  const rollOnReselect = useGameStore(
+    store,
+    s => Boolean(s.attackPreview) && s.preferences?.rollOnReselect !== 'off'
+  );
+  const supplyGroup = useGameStore(store, s => s.supplyGroup);
   const humanEliminated = useGameStore(store, s => s.humanEliminated);
   const gameOverReason = useGameStore(store, s => s.gameOverReason);
   const noValidMoves = useGameStore(store, s => s.noValidMoves);
@@ -52,7 +78,7 @@ export function useAnnouncer(store) {
   /*
    * The source the prompt names — the selection, but only while the board is
    * actually waiting for a target. `awaitingInput === 'selectTo'` is written by
-   * the two own-territory click paths in handleTerritoryClick and nowhere else,
+   * the own-territory click path in handleTerritoryClick and nowhere else,
    * so it implies the human's turn and a live offer: the AI loop's selection is
    * outside it (nothing arms input on a bot's turn), and so is the human's own
    * battle animation (executeAttack nulls awaitingInput before it writes the
@@ -158,6 +184,15 @@ export function useAnnouncer(store) {
       return;
     }
 
+    if (isHumanTurn && awaitingInput && supplyGroup) {
+      const count = supplyGroup.ids.length;
+      const lands = count === 1 ? '1 territory' : `${count} territories`;
+      setAnnouncement(
+        `Largest connected group. ${lands} would earn ${diceCount(count)} at turn end. Press Escape to return to play.`
+      );
+      return;
+    }
+
     if (isHumanTurn && awaitingInput === 'selectFrom') {
       const territories = gameState.players[humanPlayerIndex]?.territoryCount || 0;
       /*
@@ -182,6 +217,10 @@ export function useAnnouncer(store) {
     }
 
     if (isHumanTurn && awaitingInput === 'selectTo') {
+      if (attackPreview) {
+        setAnnouncement(describePreview(attackPreview, rollOnReselect));
+        return;
+      }
       /*
        * The source is named with the id and the count the player just heard on
        * its button — `Territory 5 selected, 4 dice.` against the button's
@@ -190,16 +229,15 @@ export function useAnnouncer(store) {
        * hook cannot resolve to an area leaves the prompt bare rather than
        * half-said.
        *
-       * The arrows are named here because this is the moment a screen-reader
-       * player is stuck: every enemy territory is `tabindex="-1"`, so Tab
-       * reaches no target at all, and the live region carries to every reader.
+       * Some sources have more neighbors than there are arrow directions.
+       * Tab provides a second path to every legal target.
        */
       const source = promptSource != null ? gameState.areas?.[promptSource] : null;
       const prefix = source
         ? `Territory ${promptSource} selected, ${diceCount(source.dice)}. `
         : '';
       setAnnouncement(
-        `${prefix}Select a neighboring territory to attack. Use the arrow keys to move.`
+        `${prefix}Select a neighboring enemy to preview an attack. Use the arrow keys or Tab to move.`
       );
       return;
     }
@@ -234,6 +272,9 @@ export function useAnnouncer(store) {
      * territories the bot took.
      */
     promptSource,
+    attackPreview,
+    rollOnReselect,
+    supplyGroup,
     /*
      * The two winnerless ends read above. Both are written in the same setState
      * as the `screen` that shows them, so neither is a change this effect would
@@ -250,85 +291,117 @@ export function useAnnouncer(store) {
     noValidMoves,
   ]);
 
+  // Compose the result while both selected IDs and the post-attack board are
+  // available. Read it on settlement, after BoardFocus shows the new owners.
+  // Only a later board of the same match reads it, so abandoned rolls stay silent.
   useEffect(() => {
-    if (!battleResult) return;
-    /*
-     * `screen` is read here but deliberately kept OUT of this effect's deps. The
-     * battle line must be spoken when a battle lands and only then; with `screen`
-     * in the deps, a screen change while the last result still sat in the store
-     * would re-speak a stale attack — and at the playing → gameOver seam it would
-     * run after the effect above and overwrite "Game over…" with it. Deps of
-     * [battleResult] mean this closure is invoked only on the render where the
-     * result changed, so the screen it reads is that render's screen: the guard
-     * is evaluated at the moment the battle actually arrives.
-     *
-     * Nothing today leaves a result in the store across a screen change:
-     * goToTitle nulls `battleResult` in the same setState as the screen, and
-     * both attack paths null it before calling triggerGameOver. So the guard and
-     * this deps list hold the region against a future path and against an
-     * exhaustive-deps "fix" rather than against a reproduced bug — which is why
-     * a test drives the game-over case directly.
-     */
+    const pending = pendingRoll.current;
+    pendingRoll.current = null;
+    const settled =
+      pending && onGameScreen && sameMatch(pending.board, gameState) ? pending.line : null;
+    // Two bot rolls can end on the same words. A string already in the region
+    // is not spoken again, so a repeat gets a trailing no-break space.
+    const fresh = line => (line === announcement ? `${line}\u00A0` : line);
+
+    if (!battleResult) {
+      if (!settled) return;
+      /*
+       * The controller clears the roll and, with no await between, ends the
+       * turn or shows the game-over screen, so this render can carry the next
+       * line too. The turn effect above ran first in this commit: a line it
+       * queued is `queued` while `announcement` is still the rendered one.
+       * Speak the outcome, then that line. Within one turn, the prompt for
+       * the next attack replaces the turn effect's "Your turn" line instead.
+       */
+      if (
+        screen === 'gameOver' ||
+        pending.board.currentPlayerIndex !== gameState.currentPlayerIndex
+      ) {
+        setAnnouncement(queued =>
+          fresh(queued && queued !== announcement ? `${settled} ${queued}` : settled)
+        );
+        return;
+      }
+      const prompt =
+        awaitingInput !== 'selectFrom'
+          ? ''
+          : noValidMoves
+            ? ' No attacks available. Press E to end your turn and reinforce.'
+            : ' Choose another stack or press E to end your turn.';
+      setAnnouncement(fresh(settled + prompt));
+      return;
+    }
     if (!onGameScreen) return;
-    const atkTotal = battleResult.attackerRoll?.total ?? 0;
-    const defTotal = battleResult.defenderRoll?.total ?? 0;
-    const outcome = battleResult.success ? 'Success' : 'Failed';
-    const rolls = `rolled ${atkTotal} vs ${defTotal}. ${outcome}.`;
-    const bare = `Attack: ${rolls}`;
-
-    /*
-     * Which of the three lines this is comes from the seats the controller
-     * recorded on the result, not from the board: `gameState` here is the
-     * POST-attack board — the same store write that carried the result — where
-     * a won territory already belongs to whoever took it. Everything else (the
-     * ids, the dice that are on those territories now) is read from that board
-     * on purpose: it is what the player would find if they went and looked.
-     *
-     * `selectedFrom` / `selectedTo` / `gameState` are read from the closure
-     * rather than the deps, which stay `[battleResult]` for the reason argued
-     * above. The AI loop writes all four in one setState; on the human path
-     * `selectedFrom` has stood since the source click and the other three
-     * arrive together — either way the render that first sees this result is
-     * the render holding the matching selection and the post-attack board.
-     */
-    const seated = humanPlayerIndex != null;
-    const from = selectedFrom != null ? gameState?.areas?.[selectedFrom] : null;
-    const to = selectedTo != null ? gameState?.areas?.[selectedTo] : null;
-
-    if (seated && battleResult.attacker === humanPlayerIndex) {
-      // Where your dice went: onto the territory you took, or spent off the one
-      // you attacked from.
-      if (battleResult.success && to) {
-        setAnnouncement(`${bare} Territory ${selectedTo} is yours, ${diceCount(to.dice)}.`);
-        return;
-      }
-      if (!battleResult.success && from) {
-        setAnnouncement(`${bare} Territory ${selectedFrom} is down to ${diceCount(from.dice)}.`);
-        return;
-      }
-      setAnnouncement(bare);
-      return;
+    const line = describeBattle(
+      battleResult,
+      gameState,
+      selectedFrom,
+      selectedTo,
+      humanPlayerIndex,
+      playerNames
+    );
+    if (rolling) {
+      pendingRoll.current = { board: gameState, line };
+      // The AI loop clears a roll and writes its next one with no await
+      // between, so both land here. Speak the roll that just settled.
+      setAnnouncement(settled ? fresh(settled) : 'Rolling dice.');
+    } else {
+      setAnnouncement(line);
     }
-
-    /*
-     * An AI attacking the human. The board redraws for a sighted player; without
-     * this line the only way to learn which of your territories a bot has taken
-     * is to arrow over it afterwards. spokenName's trailing comma on a repeated
-     * bot name reads as an appositive here — "Balanced AI, player 3, attacks…".
-     */
-    if (seated && battleResult.defender === humanPlayerIndex && to) {
-      const fate = battleResult.success
-        ? `Territory ${selectedTo} lost.`
-        : `Territory ${selectedTo} holds.`;
-      const who = spokenName(playerNames, battleResult.attacker);
-      setAnnouncement(`${who} attacks your territory ${selectedTo}: ${rolls} ${fate}`);
-      return;
-    }
-
-    // Two bots trading territories, a spectated game, or a result whose seats or
-    // ids this hook cannot resolve: the rolls are the part that is always true.
-    setAnnouncement(bare);
+    // A screen change by itself must never replay an old battle.
   }, [battleResult]);
 
   return announcement;
+}
+
+/**
+ * Whether `later` is `earlier` or a board its own match went on to reach.
+ * Each engine action appends a new history entry and keeps the earlier
+ * entries by reference, so a later board of the match holds the very entry
+ * `earlier` ended on, at the same index. A new game, a retry on the same seed,
+ * or a replay starts from an empty history and builds its own entries. With
+ * no entry to compare (history off), only the same board counts.
+ */
+function sameMatch(earlier, later) {
+  if (earlier === later) return true;
+  const seen = earlier?.history?.length ?? 0;
+  return seen > 0 && later?.history?.[seen - 1] === earlier.history[seen - 1];
+}
+
+function describeBattle(
+  battleResult,
+  gameState,
+  selectedFrom,
+  selectedTo,
+  humanPlayerIndex,
+  playerNames
+) {
+  const atkTotal = battleResult.attackerRoll?.total ?? 0;
+  const defTotal = battleResult.defenderRoll?.total ?? 0;
+  const outcome = battleResult.success ? 'Success' : 'Failed';
+  const rolls = `rolled ${atkTotal} vs ${defTotal}. ${outcome}.`;
+  const bare = `Attack: ${rolls}`;
+
+  // The defending seat is no longer on the land after a capture.
+  // Read the original owners from the result and the counts from the new board.
+  const seated = humanPlayerIndex != null;
+  const from = selectedFrom != null ? gameState?.areas?.[selectedFrom] : null;
+  const to = selectedTo != null ? gameState?.areas?.[selectedTo] : null;
+
+  if (seated && battleResult.attacker === humanPlayerIndex) {
+    if (battleResult.success && to)
+      return `${bare} Territory ${selectedTo} is yours, ${diceCount(to.dice)}.`;
+    if (!battleResult.success && from)
+      return `${bare} Territory ${selectedFrom} is down to ${diceCount(from.dice)}.`;
+    return bare;
+  }
+
+  if (seated && battleResult.defender === humanPlayerIndex && to) {
+    const fate = battleResult.success
+      ? `Territory ${selectedTo} lost.`
+      : `Territory ${selectedTo} holds.`;
+    const who = spokenName(playerNames, battleResult.attacker);
+    return `${who} attacks your territory ${selectedTo}: ${rolls} ${fate}`;
+  }
+  return bare;
 }

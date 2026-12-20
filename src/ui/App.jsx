@@ -1,33 +1,23 @@
 /**
  * Root Application Component
  *
- * Routes between screens based on GameStore state. Renders two layers: a
- * persistent layer that outlives every screen change — the settings die, the
- * "How to play" card, the screen-reader live region, and the TopNav mode rail
- * on the hub screens other than the title — and the current screen itself,
- * inside a boundary keyed by screen.
- *
- * Each piece of the persistent layer sits outside the screen switch for its own
- * reason. The rail must not remount and replay its entrance when the player
- * moves between the rail screens (Arena / Tournament / Leaderboard); it does
- * mount fresh on each trip out of the title, which carries FooterNav instead of
- * the rail (#182). The rules card must survive a screen change happening behind
- * it — a game ending while it is being read. And the live region must be one
- * stable node for the whole session (#211 item 9; see its render site below).
+ * Each screen has a fresh error boundary. The bot screens share one persistent
+ * navigation bar, so it takes focus on entry but not when switching tabs.
+ * Rules can stay open through a game ending. The announcer needs a stable,
+ * initially empty live region across every transition (#211).
  *
  * @module ui/App
  */
 
+import './tabletop.css';
 import { lazy, Suspense } from 'preact/compat';
+import { useLayoutEffect, useRef } from 'preact/hooks';
 
 import { useGameStore } from './hooks/useGameStore.js';
 import { ErrorBoundary } from './ErrorBoundary.jsx';
 import { TitleScreen } from './TitleScreen.jsx';
 import { GameHUD } from './GameHUD.jsx';
-import { BoardFocus } from './BoardFocus.jsx';
 import { MapPreview } from './MapPreview.jsx';
-import { GameOverlay } from './GameOverlay.jsx';
-import { SupplyStatus } from './SupplyStatus.jsx';
 import { GameOverScreen } from './GameOverScreen.jsx';
 import { QuitConfirm } from './QuitConfirm.jsx';
 import { RulesModal } from './RulesModal.jsx';
@@ -35,26 +25,21 @@ import { OnlineLeaderboardScreen } from './OnlineLeaderboardScreen.jsx';
 import { ReplayViewer } from './ReplayViewer.jsx';
 import { SettingsPanel } from './SettingsPanel.jsx';
 import { ScreenReaderAnnouncer } from './ScreenReaderAnnouncer.jsx';
-import { TopNav, NAV_TABS } from './menuChrome.jsx';
+import { TopNav } from './menuChrome.jsx';
 
-/*
- * Arena & Tournament are the only screens that pull in the bot registry
- * (builtInBots → ai_bc/ai_ppo → the packed policy-weight modules, ~0.5 MB each).
- * Importing them statically folds those weights into the eager main bundle chunk, so
- * every page load downloads them — even for players who never open either screen
- * (issue #51). Code-split each behind a dynamic import() so the weights land in a lazy
- * chunk fetched only when the screen is actually opened. (`lazy` wants a default export;
- * both screens are named exports, hence the `.then` remap.)
- *
- * A failed chunk fetch (deploy skew rotating chunk hashes, or a network drop) rejects here
- * and is caught by ErrorBoundary, which offers a full page reload — the only real recovery,
- * since a browser caches a failed module in its module map and re-`import()`ing the same URL
- * just replays the cached rejection (issue #93).
- */
+// Keep the competition UI off the home screen. The bot implementations and
+// their policy weights load only when the player starts a worker (#51).
+// A failed chunk import is cached. ErrorBoundary offers a reload for that case.
 const ArenaScreen = lazy(() => import('./ArenaScreen.jsx').then(m => ({ default: m.ArenaScreen })));
 const TournamentScreen = lazy(() =>
   import('./TournamentScreen.jsx').then(m => ({ default: m.TournamentScreen }))
 );
+
+const HUBS = {
+  arena: ArenaScreen,
+  tournament: TournamentScreen,
+  onlineLeaderboard: OnlineLeaderboardScreen,
+};
 
 /** Mode-rail / footer-row tab id → GameController navigation method. */
 export const NAV_METHODS = {
@@ -64,26 +49,53 @@ export const NAV_METHODS = {
   onlineLeaderboard: 'goToOnlineLeaderboard',
 };
 
-/**
- * Brief full-screen placeholder shown while a code-split screen chunk loads.
- * Uses the same scrim as the menu screens so the attract-mode board behind
- * stays visible and the hand-off doesn't flash a flat panel.
- */
 function ScreenLoading() {
   return (
-    <div
-      style={{
-        height: '100%',
-        display: 'flex',
-        alignItems: 'center',
-        justifyContent: 'center',
-        background: 'var(--ui-scrim)',
-        color: 'var(--ui-text-muted)',
-        textShadow: 'var(--ui-text-halo)',
-        fontSize: '1.1rem',
-      }}
-    >
-      Loading…
+    <div className="tt-message">
+      <p className="tt-card" aria-live="polite">
+        Loading…
+      </p>
+    </div>
+  );
+}
+
+// Keep results, open match details and scroll position while a replay borrows
+// the canvas. Only the screen that owns the canvas mounts its Settings panel.
+function BotHub({ active, watching, prefs, settings, onNavigate, controller }) {
+  const trigger = useRef(null);
+  const Screen = HUBS[active];
+  useLayoutEffect(() => {
+    if (!watching && trigger.current) {
+      // WebKit can reset an overflow container's scroll offset while hidden.
+      const { button, page, scrollTop } = trigger.current;
+      button.focus({ preventScroll: true });
+      page.scrollTop = scrollTop;
+      button.scrollIntoView?.({ block: 'nearest' });
+      trigger.current = null;
+    }
+  }, [watching]);
+
+  function watch(replay, button) {
+    const page = button.closest('main');
+    trigger.current = { button, page, scrollTop: page.scrollTop };
+    // Remember the competition icons when the recording is shared. A
+    // regular game's players (including duplicate bots) keep seat icons.
+    controller.goToReplay({ ...replay, metadata: { ...replay.metadata, competition: true } });
+  }
+
+  return (
+    <div className="hub-shell" hidden={watching}>
+      <header className="hub-bar">
+        <ErrorBoundary>
+          <TopNav active={active} animate={prefs?.reducedMotion !== 'on'} onNavigate={onNavigate} />
+        </ErrorBoundary>
+        {!watching && settings}
+      </header>
+      <ErrorBoundary key={active}>
+        <Suspense fallback={<ScreenLoading />}>
+          <Screen onViewReplay={watch} colorBlind={prefs?.colorBlindMode} />
+        </Suspense>
+      </ErrorBoundary>
     </div>
   );
 }
@@ -93,10 +105,11 @@ function ScreenLoading() {
  * @param {Object} props.store - GameStore instance
  * @param {Object} props.controller - GameController instance
  */
-export function App({ store, controller, preferencesManager }) {
+export function App({ store, controller, preferencesManager, boardRef, rollRef }) {
   const screen = useGameStore(store, s => s.screen);
   const error = useGameStore(store, s => s.error);
   const currentReplay = useGameStore(store, s => s.currentReplay);
+  const replayOrigin = useGameStore(store, s => s.replayOrigin);
   const prefs = useGameStore(store, s => s.preferences);
 
   if (screen === 'replay' && !currentReplay) {
@@ -105,18 +118,15 @@ export function App({ store, controller, preferencesManager }) {
   }
 
   const settings = preferencesManager ? (
-    <SettingsPanel store={store} preferencesManager={preferencesManager} />
+    <ErrorBoundary>
+      <SettingsPanel store={store} preferencesManager={preferencesManager} />
+    </ErrorBoundary>
   ) : null;
 
-  /** Every screen's HOW TO PLAY / RULES control opens the same card. */
   const openRules = () => controller.openRules();
-
-  /*
-   * The rail lives on the hub screens (the ATTRACT_SCREENS set) minus the
-   * title: the landing page reaches the same screens through TitleScreen's
-   * footer row instead (#182), and the rail on each of them is the way back.
-   */
-  const showRail = screen !== 'title' && NAV_TABS.some(tab => tab.id === screen);
+  const navigate = id => controller[NAV_METHODS[id]]();
+  const watching = screen === 'replay';
+  const hub = watching ? replayOrigin : screen;
 
   const content = (() => {
     if (screen === 'title') {
@@ -124,38 +134,24 @@ export function App({ store, controller, preferencesManager }) {
         <TitleScreen
           store={store}
           error={error}
+          settings={settings}
           onStart={config => controller.startNewGame(config)}
           onDaily={date => controller.startDailyGame(date)}
-          onNavigate={id => controller[NAV_METHODS[id]]()}
+          onNavigate={navigate}
           onRules={openRules}
         />
       );
     }
 
-    if (screen === 'arena') {
-      return (
-        <Suspense fallback={<ScreenLoading />}>
-          <ArenaScreen onViewReplay={replay => controller.goToReplay(replay)} />
-        </Suspense>
-      );
-    }
-
-    if (screen === 'tournament') {
-      return (
-        <Suspense fallback={<ScreenLoading />}>
-          <TournamentScreen onViewReplay={replay => controller.goToReplay(replay)} />
-        </Suspense>
-      );
-    }
-
-    if (screen === 'onlineLeaderboard') {
-      return <OnlineLeaderboardScreen onViewReplay={replay => controller.goToReplay(replay)} />;
-    }
+    if (HUBS[screen]) return null;
 
     if (screen === 'replay') {
       return (
         <ReplayViewer
           replay={currentReplay}
+          settings={settings}
+          boardRef={boardRef}
+          colorBlind={prefs?.colorBlindMode}
           onStateChange={state => controller.updateReplayBoard(state)}
           onBack={() => controller.goBackFromReplay()}
           overlay={true}
@@ -167,6 +163,8 @@ export function App({ store, controller, preferencesManager }) {
       return (
         <MapPreview
           store={store}
+          settings={settings}
+          boardRef={boardRef}
           onAccept={() => controller.acceptMap()}
           onReject={() => controller.rejectMap()}
           onBack={() => controller.goToTitle()}
@@ -176,11 +174,8 @@ export function App({ store, controller, preferencesManager }) {
 
     if (screen === 'gameOver') {
       return (
-        <div style={{ height: '100%', position: 'relative' }}>
-          {/* No onRules here: GameOverScreen's overlay covers the whole HUD, so
-              a control in the bar would be unreachable. The screen carries its
-              own HOW TO PLAY instead. */}
-          <GameHUD store={store} />
+        <div className="tt-screen">
+          <div className="tt-corner-settings">{settings}</div>
           <GameOverScreen
             store={store}
             onTitle={() => controller.goToTitle()}
@@ -198,14 +193,14 @@ export function App({ store, controller, preferencesManager }) {
 
     // screen === 'playing'
     return (
-      <div style={{ height: '100%', position: 'relative' }}>
-        <GameHUD store={store} onQuit={() => controller.openQuitConfirm()} onRules={openRules} />
-        <SupplyStatus store={store} />
-        {/* Its position here IS the tab order: settings die → QUIT → RULES → own
-            territories → END TURN (#201, #211). */}
-        <BoardFocus store={store} onSelect={id => controller.handleTerritoryClick(id)} />
-        <GameOverlay store={store} onEndTurn={() => controller.endHumanTurn()} />
-        {/* Mounted whether or not the dialog is up: it also owns Escape (#181). */}
+      <div className="tt-screen">
+        <GameHUD
+          store={store}
+          controller={controller}
+          settings={settings}
+          boardRef={boardRef}
+          rollRef={rollRef}
+        />
         <QuitConfirm
           store={store}
           onOpen={() => controller.openQuitConfirm()}
@@ -218,47 +213,23 @@ export function App({ store, controller, preferencesManager }) {
 
   return (
     <>
-      {/*
-       * Settings and the rail get separate boundaries: on the hub screens other
-       * than the title the rail is the only navigation left, so a settings crash
-       * must not take it down (nor vice versa). The title's own way out is the
-       * footer row, which lives inside the screen's boundary.
-       */}
-      <ErrorBoundary>{settings}</ErrorBoundary>
-      {/*
-       * Outside the screen switch like the settings die: the reference opens
-       * over any screen, and it must not be torn down by a screen change
-       * happening behind it (a game ending while the player reads). Mounted
-       * whether or not the card is up — it also owns Escape while it is.
-       */}
       <ErrorBoundary>
         <RulesModal store={store} onClose={() => controller.closeRules()} />
       </ErrorBoundary>
-      {/*
-       * One live region, mounted once for the session. It used to be rendered
-       * inside the `playing` and `gameOver` branches below, so the keyed
-       * boundary tore it down and built a new one on the playing → gameOver
-       * transition — and a live region inserted into the page already carrying
-       * its text is frequently not announced at all, which is why "Game over…"
-       * has been so unreliable (#211 item 9). A single stable node that already
-       * exists, empty, when the text arrives is the standard requirement.
-       * useAnnouncer knows it now runs on every screen: it speaks only for the
-       * playing / gameOver screens and empties itself on the way out.
-       */}
       <ErrorBoundary>
         <ScreenReaderAnnouncer store={store} />
       </ErrorBoundary>
-      {showRail && (
-        <ErrorBoundary>
-          <TopNav
-            active={screen}
-            animate={prefs?.reducedMotion !== 'on'}
-            onNavigate={id => controller[NAV_METHODS[id]]()}
-          />
-        </ErrorBoundary>
+      {HUBS[hub] && (
+        <BotHub
+          active={hub}
+          watching={watching}
+          prefs={prefs}
+          settings={settings}
+          onNavigate={navigate}
+          controller={controller}
+        />
       )}
-      {/* Keyed by screen so a crash caught on one screen never sticks to the next. */}
-      <ErrorBoundary key={screen}>{content}</ErrorBoundary>
+      {content && <ErrorBoundary key={screen}>{content}</ErrorBoundary>}
     </>
   );
 }

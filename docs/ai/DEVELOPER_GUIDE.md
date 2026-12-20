@@ -289,7 +289,7 @@ game.area_to = possibleAttacks[0].to;
    ```
 
 3. That is enough to make it selectable per player in the title screen's AI picker, which reads the registry through `getAIStrategiesByCategory()`. Anything flagged `hidden` is left out of the picker but stays resolvable by ID. The picker order is pinned in `tests/ai/aiConfig.test.js`, so add your entry to the expected lists there or those tests fail.
-4. To also run it in the arena and tournament, register it in `src/arena/builtInBots.js` wrapped in `adaptLegacyBot(ai_myCustom, 'My Custom')`, and place its id in that file's `STRENGTH_ORDER` (or flag the entry `hidden`). An un-hidden bot missing from `STRENGTH_ORDER` throws at import and takes every consumer of the module down with it. The adapter is what lets a legacy AI read the arena's `BotState`.
+4. To also run it in the arena and tournament, add `{ id: 'ai_myCustom', name: 'My Custom' }` to `BUILT_IN_ROSTER` in `src/arena/competitiveRoster.js`. For a bot players see on the competitive screens, place its id in that file's `STRENGTH_ORDER` and add the raw function to the `legacy` map in `src/arena/competitiveBots.js`. For a hidden bot, flag the roster entry `hidden: true` and add the function to the `legacy` map in `src/arena/builtInBots.js` instead. `bindBot` wraps every `legacy` entry in `adaptLegacyBot`, which is what lets a legacy AI read the arena's `BotState`, so don't wrap it yourself; a bot that already takes a `BotState` goes in the `modern` map. An un-hidden bot missing from `STRENGTH_ORDER`, or a roster entry with no function in the matching file, throws at import and takes every consumer of the module down with it.
 
 `docs/ai/AI_CONFIG_NOTES.md` covers the config system in more detail: the registry and its lazy loaders, how a seat gets its AI from the store through `GameController`, and how to drive headless games from code.
 
@@ -302,7 +302,7 @@ npm run arena                      # ELO ranking across the built-in field
 npm run arena:sweep                # multi-seed sweep with confidence intervals
 ```
 
-`npm run arena` and `npm run arena:sweep` only field bots registered in `src/arena/builtInBots.js`, and by default only the ones not flagged `hidden`. Pass `--bots` to name a specific field.
+`npm run arena` and `npm run arena:sweep` only field the roster in `src/arena/competitiveRoster.js`, and by default only the bots it doesn't flag `hidden`. Pass `--bots` to name a specific field.
 
 Copy an existing test in `tests/ai/` as a starting point. `tests/mocks/gameMock.js` builds a legacy game view you can assert against without running a whole game.
 

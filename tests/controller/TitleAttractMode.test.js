@@ -1,7 +1,8 @@
+// @vitest-environment jsdom
 /**
  * TitleAttractMode tests
  *
- * The background AI game behind the title and bot-hub screens: it must draw
+ * The background AI game behind the bot-hub screens: it must draw
  * and advance a private engine game on a timer, honor reduced motion, survive
  * a missing renderer, and start/stop strictly with the attract screens.
  */
@@ -16,6 +17,10 @@ import { createGameStore } from '../../src/store/GameStore.js';
 
 /** Longest single-tick delay — advancing by this always fires a pending tick. */
 const MAX_STEP_MS = Math.max(ATTACK_STEP_MS, END_TURN_STEP_MS);
+
+function makeHubStore() {
+  return createGameStore({ screen: 'arena' });
+}
 
 function makeRenderer() {
   return {
@@ -47,7 +52,7 @@ describe('TitleAttractMode', () => {
 
   it('start() generates a game and draws it', async () => {
     const renderer = makeRenderer();
-    const mode = createTitleAttractMode({ store: createGameStore(), renderer });
+    const mode = createTitleAttractMode({ store: makeHubStore(), renderer });
 
     await mode.start();
 
@@ -64,7 +69,7 @@ describe('TitleAttractMode', () => {
     // exactly like a competitive one: handicap off. A luck rung sitting in the
     // store (the player's title-screen choice) must not leak onto it.
     const renderer = makeRenderer();
-    const store = createGameStore({ config: { luck: 2 } });
+    const store = createGameStore({ screen: 'arena', config: { luck: 2 } });
     const mode = createTitleAttractMode({ store, renderer });
 
     await mode.start();
@@ -75,7 +80,7 @@ describe('TitleAttractMode', () => {
 
   it('advances the background game on each timer step', async () => {
     const renderer = makeRenderer();
-    const mode = createTitleAttractMode({ store: createGameStore(), renderer });
+    const mode = createTitleAttractMode({ store: makeHubStore(), renderer });
     await mode.start();
 
     vi.advanceTimersByTime(MAX_STEP_MS);
@@ -84,14 +89,15 @@ describe('TitleAttractMode', () => {
     const [prev, next] = renderer.update.mock.calls[0];
     expect(prev).not.toBe(next);
 
-    vi.advanceTimersByTime(MAX_STEP_MS);
+    // A bot that passed has a shorter delay before the next step.
+    await vi.advanceTimersToNextTimerAsync();
     expect(renderer.update).toHaveBeenCalledTimes(2);
     mode.destroy();
   });
 
   it('stop() halts stepping', async () => {
     const renderer = makeRenderer();
-    const mode = createTitleAttractMode({ store: createGameStore(), renderer });
+    const mode = createTitleAttractMode({ store: makeHubStore(), renderer });
     await mode.start();
     vi.advanceTimersByTime(MAX_STEP_MS);
     const before = renderCalls(renderer);
@@ -108,7 +114,7 @@ describe('TitleAttractMode', () => {
     const renderer = makeRenderer();
     // Cap the round at a single action so the restart path triggers quickly.
     const mode = createTitleAttractMode({
-      store: createGameStore(),
+      store: makeHubStore(),
       renderer,
       maxActionsPerRound: 1,
     });
@@ -131,7 +137,7 @@ describe('TitleAttractMode', () => {
   it('draws a static board without stepping under reduced motion', async () => {
     const renderer = makeRenderer();
     const mode = createTitleAttractMode({
-      store: createGameStore(),
+      store: makeHubStore(),
       renderer,
       preferencesManager: makePrefs({ reduced: true }),
     });
@@ -144,7 +150,7 @@ describe('TitleAttractMode', () => {
   });
 
   it('no-ops without a renderer or with an uninitialized one', async () => {
-    const store = createGameStore();
+    const store = makeHubStore();
     const noRenderer = createTitleAttractMode({ store, renderer: null });
     await noRenderer.start();
     expect(noRenderer.isRunning()).toBe(false);
@@ -156,65 +162,156 @@ describe('TitleAttractMode', () => {
     uninit.destroy();
   });
 
-  it('attach() runs the mode exactly while an attract screen is up', async () => {
+  it('never loads bots or draws a board on the title, including after map preview (#180)', async () => {
     const renderer = makeRenderer();
-    const store = createGameStore(); // initial screen: 'title'
+    const store = createGameStore();
+    const botLoader = vi.fn(async () => [() => 0]);
+    const mode = createTitleAttractMode({ store, renderer, botLoader });
+
+    mode.attach();
+    await mode.start();
+    store.setState({ screen: 'mapPreview' });
+    store.setState({ screen: 'title' });
+    await vi.advanceTimersByTimeAsync(MAX_STEP_MS * 5);
+
+    expect(mode.isRunning()).toBe(false);
+    expect(botLoader).not.toHaveBeenCalled();
+    expect(renderCalls(renderer)).toBe(0);
+    mode.destroy();
+  });
+
+  it('shares one board across hubs, stops on the title and leaves play to the controller', async () => {
+    const renderer = makeRenderer();
+    const store = createGameStore();
     const mode = createTitleAttractMode({ store, renderer });
 
     mode.attach();
-    // `running` flips synchronously; the board draw lands after the async bot
-    // load, so wait on the draw itself.
+    store.setState({ screen: 'arena' });
     await vi.waitFor(() => expect(renderer.drawMap).toHaveBeenCalledTimes(1));
-    expect(mode.isRunning()).toBe(true);
-
-    // The bot-hub screens share the backdrop: hopping between them keeps the
-    // SAME board running — no stop, no fresh drawMap.
-    for (const screen of ['arena', 'tournament', 'onlineLeaderboard']) {
+    for (const screen of ['tournament', 'onlineLeaderboard']) {
       store.setState({ screen });
       expect(mode.isRunning()).toBe(true);
     }
+    vi.advanceTimersByTime(MAX_STEP_MS);
+    expect(renderer.update).toHaveBeenCalledTimes(1);
     expect(renderer.drawMap).toHaveBeenCalledTimes(1);
 
-    // Leaving for a game screen stops the background game…
+    store.setState({ screen: 'title' });
+    expect(mode.isRunning()).toBe(false);
+    vi.advanceTimersByTime(MAX_STEP_MS * 5);
+    expect(renderCalls(renderer)).toBe(2);
+
+    store.setState({ screen: 'onlineLeaderboard' });
+    await vi.waitFor(() => expect(renderer.drawMap).toHaveBeenCalledTimes(2));
+    expect(renderer.drawMap.mock.calls[1][0]).not.toBe(renderer.drawMap.mock.calls[0][0]);
+
     store.setState({ screen: 'playing' });
     expect(mode.isRunning()).toBe(false);
-    const before = renderCalls(renderer);
     vi.advanceTimersByTime(MAX_STEP_MS * 5);
-    expect(renderCalls(renderer)).toBe(before);
-
-    // …and returning to an attract screen restarts it with a fresh board.
-    store.setState({ screen: 'title' });
-    await vi.waitFor(() => expect(renderer.drawMap).toHaveBeenCalledTimes(2));
-    expect(mode.isRunning()).toBe(true);
-
+    expect(renderCalls(renderer)).toBe(3);
     mode.destroy();
-    expect(mode.isRunning()).toBe(false);
   });
 
-  it('restarts the attract board when the player backs out of the map preview (#180)', async () => {
+  it.each(['title', 'playing'])(
+    'ignores bots that finish loading after leaving for %s',
+    async screen => {
+      const renderer = makeRenderer();
+      const store = makeHubStore();
+      const mode = createTitleAttractMode({ store, renderer, botLoader: async () => [() => 0] });
+
+      mode.attach();
+      store.setState({ screen });
+      await vi.advanceTimersByTimeAsync(MAX_STEP_MS * 5);
+
+      expect(mode.isRunning()).toBe(false);
+      expect(renderCalls(renderer)).toBe(0);
+      mode.destroy();
+    }
+  );
+
+  it.each(['success', 'failure'])(
+    'ignores a late bot load %s after returning through the title',
+    async outcome => {
+      const renderer = makeRenderer();
+      const store = makeHubStore();
+      const activeBot = vi.fn(() => 0);
+      const botLoader = vi
+        .fn()
+        .mockImplementationOnce(async () => {
+          // The second visit starts its game before the first load settles.
+          await new Promise(resolve => setTimeout(resolve, 1));
+          if (outcome === 'failure') throw new Error('old request');
+          return [() => 0];
+        })
+        .mockResolvedValueOnce([activeBot]);
+      const mode = createTitleAttractMode({ store, renderer, botLoader });
+
+      mode.attach();
+      store.setState({ screen: 'title' });
+      store.setState({ screen: 'tournament' });
+      await vi.advanceTimersByTimeAsync(MAX_STEP_MS);
+
+      expect(mode.isRunning()).toBe(true);
+      expect(renderer.drawMap).toHaveBeenCalledTimes(1);
+      expect(activeBot).toHaveBeenCalledTimes(1);
+      expect(renderer.update).toHaveBeenCalledTimes(1);
+      mode.destroy();
+    }
+  );
+
+  it('retries a failed load on the next hub visit', async () => {
     const renderer = makeRenderer();
-    const store = createGameStore(); // initial screen: 'title'
-    const mode = createTitleAttractMode({ store, renderer });
+    const store = makeHubStore();
+    const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const botLoader = vi
+      .fn()
+      .mockRejectedValueOnce(new Error('offline'))
+      .mockResolvedValueOnce([() => 0]);
+    const mode = createTitleAttractMode({ store, renderer, botLoader });
 
     mode.attach();
-    await vi.waitFor(() => expect(renderer.drawMap).toHaveBeenCalledTimes(1));
-
-    // START hands the canvas to the real game's preview board…
-    store.setState({ screen: 'mapPreview' });
+    await vi.advanceTimersByTimeAsync(0);
     expect(mode.isRunning()).toBe(false);
+    expect(renderCalls(renderer)).toBe(0);
+    expect(errSpy).toHaveBeenCalledTimes(1);
+    errSpy.mockRestore();
 
-    // …and backing out redraws the attract board over it — no renderer cleanup
-    // needed on the way back.
     store.setState({ screen: 'title' });
-    await vi.waitFor(() => expect(renderer.drawMap).toHaveBeenCalledTimes(2));
-    expect(mode.isRunning()).toBe(true);
+    store.setState({ screen: 'arena' });
+    await vi.advanceTimersByTimeAsync(MAX_STEP_MS);
+    expect(renderer.drawMap).toHaveBeenCalledTimes(1);
+    expect(renderer.update).toHaveBeenCalledTimes(1);
+    mode.destroy();
+  });
 
+  it('waits for the foreground to step if the tab was hidden during loading', async () => {
+    const renderer = makeRenderer();
+    const store = makeHubStore();
+    const mode = createTitleAttractMode({ store, renderer, botLoader: async () => [() => 0] });
+    mode.attach();
+
+    Object.defineProperty(document, 'hidden', { configurable: true, value: true });
+    try {
+      document.dispatchEvent(new Event('visibilitychange'));
+      await vi.advanceTimersByTimeAsync(MAX_STEP_MS * 3);
+      expect(renderer.update).not.toHaveBeenCalled();
+    } finally {
+      delete document.hidden;
+    }
+    document.dispatchEvent(new Event('visibilitychange'));
+    vi.advanceTimersByTime(MAX_STEP_MS);
+    expect(renderer.update).toHaveBeenCalledTimes(1);
+
+    store.setState({ screen: 'title' });
+    document.dispatchEvent(new Event('visibilitychange'));
+    vi.advanceTimersByTime(MAX_STEP_MS * 3);
+    expect(renderer.update).toHaveBeenCalledTimes(1);
     mode.destroy();
   });
 
   it('start() while already running is a no-op (no duplicate boards)', async () => {
     const renderer = makeRenderer();
-    const mode = createTitleAttractMode({ store: createGameStore(), renderer });
+    const mode = createTitleAttractMode({ store: makeHubStore(), renderer });
     await mode.start();
     await mode.start();
     expect(renderer.drawMap).toHaveBeenCalledTimes(1);
@@ -225,7 +322,7 @@ describe('TitleAttractMode', () => {
     const renderer = makeRenderer();
     // A legacy-style bot that returns 0 = "end turn"; injected via the loader.
     const mode = createTitleAttractMode({
-      store: createGameStore(),
+      store: makeHubStore(),
       renderer,
       botLoader: async () => [() => 0],
     });
@@ -244,7 +341,7 @@ describe('TitleAttractMode', () => {
     const renderer = makeRenderer();
     const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
     const mode = createTitleAttractMode({
-      store: createGameStore(),
+      store: makeHubStore(),
       renderer,
       botLoader: async () => [
         () => {
@@ -268,7 +365,7 @@ describe('TitleAttractMode', () => {
     renderer.update.mockImplementationOnce(() => {
       throw new Error('render boom');
     });
-    const mode = createTitleAttractMode({ store: createGameStore(), renderer });
+    const mode = createTitleAttractMode({ store: makeHubStore(), renderer });
     await mode.start();
     expect(renderer.drawMap).toHaveBeenCalledTimes(1);
 
@@ -292,7 +389,7 @@ describe('TitleAttractMode', () => {
       return () => {};
     });
     const mode = createTitleAttractMode({
-      store: createGameStore(),
+      store: makeHubStore(),
       renderer,
       preferencesManager: prefs,
       botLoader: () => new Promise(() => {}), // never resolves: stay in the load window

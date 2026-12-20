@@ -178,7 +178,9 @@ describe('ScreenReaderAnnouncer', () => {
     });
 
     const { getText } = renderAnnouncer(store);
-    expect(getText()).toBe('Select a neighboring territory to attack. Use the arrow keys to move.');
+    expect(getText()).toBe(
+      'Select a neighboring enemy to preview an attack. Use the arrow keys or Tab to move.'
+    );
   });
 
   /*
@@ -198,7 +200,7 @@ describe('ScreenReaderAnnouncer', () => {
 
     const { getText } = renderAnnouncer(store);
     expect(getText()).toBe(
-      'Territory 1 selected, 3 dice. Select a neighboring territory to attack. Use the arrow keys to move.'
+      'Territory 1 selected, 3 dice. Select a neighboring enemy to preview an attack. Use the arrow keys or Tab to move.'
     );
   });
 
@@ -218,7 +220,9 @@ describe('ScreenReaderAnnouncer', () => {
     });
 
     const { getText } = renderAnnouncer(store);
-    expect(getText()).toBe('Select a neighboring territory to attack. Use the arrow keys to move.');
+    expect(getText()).toBe(
+      'Select a neighboring enemy to preview an attack. Use the arrow keys or Tab to move.'
+    );
   });
 
   /*
@@ -250,8 +254,84 @@ describe('ScreenReaderAnnouncer', () => {
 
     act(() => store.setState({ selectedFrom: 3 }));
     expect(getText()).toBe(
-      'Territory 3 selected, 2 dice. Select a neighboring territory to attack. Use the arrow keys to move.'
+      'Territory 3 selected, 2 dice. Select a neighboring enemy to preview an attack. Use the arrow keys or Tab to move.'
     );
+  });
+
+  it('announces each preview, the effect of a win and how to confirm it', () => {
+    const preview = {
+      from: 1,
+      to: 2,
+      attackerDice: 3,
+      defenderDice: 2,
+      probability: 0.776,
+      currentReinforcements: 2,
+      projectedReinforcements: 3,
+    };
+    store.setState({
+      screen: 'playing',
+      awaitingInput: 'selectTo',
+      gameState: makeGameState(),
+      selectedFrom: 1,
+      selectedTo: 2,
+      attackPreview: preview,
+    });
+    const { getText } = renderAnnouncer(store);
+    expect(getText()).toBe(
+      'Preview. Territory 1 with 3 dice against territory 2 with 2 dice. Your chance to win is 78%. On a win, reinforcements rise from 2 to 3 dice. Select this target again to attack, or press Tab to reach Roll dice.'
+    );
+    act(() => store.setState({ preferences: { rollOnReselect: 'off' } }));
+    expect(getText()).toContain('Choose another target or press Tab to reach Roll dice.');
+    expect(getText()).not.toContain('again to attack');
+    act(() =>
+      store.setState({
+        selectedTo: 4,
+        attackPreview: {
+          ...preview,
+          to: 4,
+          defenderDice: 1,
+          probability: 0.999,
+          projectedReinforcements: 2,
+        },
+      })
+    );
+    expect(getText()).toBe(
+      'Preview. Territory 1 with 3 dice against territory 4 with 1 die. Your chance to win is over 99%. On a win, reinforcements stay at 2 dice. Choose another target or press Tab to reach Roll dice.'
+    );
+    act(() => store.setState({ attackPreview: { ...preview, probability: 0.001 } }));
+    expect(getText()).toContain('Your chance to win is less than 1%');
+    act(() => store.setState({ attackPreview: null, selectedTo: null }));
+    expect(getText()).toContain('Territory 1 selected, 3 dice. Select a neighboring enemy');
+  });
+
+  it('announces the inspected group, then restores the pending attack prompt', () => {
+    store.setState({
+      screen: 'playing',
+      awaitingInput: 'selectTo',
+      gameState: makeGameState(),
+      selectedFrom: 1,
+      selectedTo: 2,
+      attackPreview: {
+        from: 1,
+        to: 2,
+        attackerDice: 3,
+        defenderDice: 2,
+        probability: 0.776,
+        currentReinforcements: 2,
+        projectedReinforcements: 3,
+      },
+    });
+    const { getText } = renderAnnouncer(store);
+    const preview = getText();
+    expect(preview).toContain('Your chance to win is 78%');
+    act(() => store.setState({ supplyGroup: { ids: [1, 3], links: [[1, 3]] } }));
+    expect(getText()).toBe(
+      'Largest connected group. 2 territories would earn 2 dice at turn end. Press Escape to return to play.'
+    );
+    act(() => store.setState({ supplyGroup: { ids: [1], links: [] } }));
+    expect(getText()).toContain('1 territory would earn 1 die at turn end');
+    act(() => store.setState({ supplyGroup: null }));
+    expect(getText()).toBe(preview);
   });
 
   it('announces the AI by its bot name on a non-human turn', () => {
@@ -643,6 +723,298 @@ describe('ScreenReaderAnnouncer', () => {
       ...rest,
     };
   }
+
+  it.each([true, false])(
+    'delays the result to match the board, preserving no-move instructions (%s)',
+    noValidMoves => {
+      const after = makeGameState();
+      after.areas[2].owner = 0;
+      store.setState(
+        attackState({
+          attacker: 0,
+          defender: 1,
+          gameState: after,
+          selectedFrom: 1,
+          selectedTo: 2,
+          animationPhase: 'battle',
+        })
+      );
+      const { getText } = renderAnnouncer(store);
+      expect(getText()).toBe('Rolling dice.');
+      act(() =>
+        store.setState({
+          animationPhase: 'idle',
+          battleResult: null,
+          awaitingInput: 'selectFrom',
+          selectedFrom: null,
+          selectedTo: null,
+          noValidMoves,
+        })
+      );
+      expect(getText()).toContain('Attack: rolled 7 vs 3. Success. Territory 2 is yours, 2 dice.');
+      expect(getText()).toContain(noValidMoves ? 'No attacks available' : 'Choose another stack');
+    }
+  );
+
+  it('does not reveal the battle an AI abandoned when a new game replaced it', () => {
+    store.setState(
+      attackState({
+        attacker: 1,
+        defender: 0,
+        gameState: makeGameState({ currentPlayerIndex: 1 }),
+        selectedFrom: 2,
+        selectedTo: 1,
+        animationPhase: 'battle',
+      })
+    );
+    const { getText } = renderAnnouncer(store);
+    expect(getText()).toBe('Rolling dice.');
+    act(() =>
+      store.setState({
+        gameState: makeGameState(),
+        animationPhase: 'idle',
+        battleResult: null,
+        awaitingInput: 'selectFrom',
+        selectedFrom: null,
+        selectedTo: null,
+      })
+    );
+    expect(getText()).toContain('Your turn');
+    expect(getText()).not.toContain('lost');
+  });
+
+  it('announces a bot attack only after the defender has held', () => {
+    store.setState(
+      attackState({
+        attacker: 1,
+        defender: 0,
+        success: false,
+        atk: 3,
+        def: 7,
+        gameState: makeGameState({ currentPlayerIndex: 1 }),
+        selectedFrom: 2,
+        selectedTo: 1,
+        animationPhase: 'battle',
+      })
+    );
+    const { getText } = renderAnnouncer(store);
+    expect(getText()).toBe('Rolling dice.');
+    act(() =>
+      store.setState({
+        animationPhase: 'idle',
+        battleResult: null,
+        selectedFrom: null,
+        selectedTo: null,
+      })
+    );
+    expect(getText()).toBe(
+      'Blitz attacks your territory 1: rolled 3 vs 7. Failed. Territory 1 holds.'
+    );
+  });
+
+  /*
+   * A bot's turn in the AI loop's real timing. After each roll the loop clears
+   * the result and, with no await between, writes the next attack or calls
+   * endTurn, so Preact renders the two writes as one: the hook never sees the
+   * cleared result on its own. Each `act` below is one such render.
+   */
+
+  /** The engine's next board: the history copied, one new entry appended. */
+  function played(board, overrides = {}) {
+    const type = 'currentPlayerIndex' in overrides ? 'END_TURN' : 'ATTACK';
+    return { ...board, ...overrides, history: [...board.history, { type }] };
+  }
+
+  const BOT_TURN = {
+    screen: 'playing',
+    awaitingInput: null,
+    playerNames: ['You', 'Blitz', 'Conqueror'],
+  };
+  const SETTLE = {
+    battleResult: null,
+    animationPhase: 'idle',
+    selectedFrom: null,
+    selectedTo: null,
+  };
+
+  function botRoll(board, { from, to, ...result }) {
+    return attackState({
+      attacker: 1,
+      defender: 0,
+      ...result,
+      gameState: board,
+      selectedFrom: from,
+      selectedTo: to,
+      animationPhase: 'battle',
+    });
+  }
+
+  function threePlayerBoard() {
+    return makeGameState({
+      turnOrder: [0, 1, 2],
+      currentPlayerIndex: 1,
+      players: [
+        { id: 0, alive: true, territoryCount: 2 },
+        { id: 1, alive: true, territoryCount: 1 },
+        { id: 2, alive: true, territoryCount: 0 },
+      ],
+    });
+  }
+
+  it('speaks a settled bot roll when the next roll starts in the same render', () => {
+    const start = threePlayerBoard();
+    store.setState({ ...BOT_TURN, humanPlayerIndex: 0, gameState: start });
+    const { getText } = renderAnnouncer(store);
+    expect(getText()).toBe('Blitz is thinking.');
+
+    const first = played(start);
+    act(() => store.setState(botRoll(first, { from: 2, to: 1, success: false, atk: 3, def: 7 })));
+    expect(getText()).toBe('Rolling dice.');
+
+    act(() => {
+      store.setState(SETTLE);
+      store.setState(botRoll(played(first), { from: 2, to: 3, atk: 9, def: 2 }));
+    });
+    expect(getText()).toBe(
+      'Blitz attacks your territory 1: rolled 3 vs 7. Failed. Territory 1 holds.'
+    );
+
+    act(() => store.setState(SETTLE));
+    expect(getText()).toBe(
+      'Blitz attacks your territory 3: rolled 9 vs 2. Success. Territory 3 lost.'
+    );
+  });
+
+  it('speaks every roll of a bot turn, then the next bot, when endTurn shares the last render', () => {
+    const lines = [];
+    const start = threePlayerBoard();
+    store.setState({ ...BOT_TURN, humanPlayerIndex: 0, gameState: start });
+    const { getText } = renderAnnouncer(store);
+
+    let board = played(start);
+    act(() => store.setState(botRoll(board, { from: 2, to: 1, success: false, atk: 3, def: 7 })));
+    expect(getText()).toBe('Rolling dice.');
+    for (const roll of [
+      { from: 2, to: 3, atk: 9, def: 2 },
+      { from: 3, to: 1, atk: 8, def: 4 },
+    ]) {
+      board = played(board);
+      act(() => {
+        store.setState(SETTLE);
+        store.setState(botRoll(board, roll));
+      });
+      lines.push(getText());
+    }
+    // endTurn publishes the next player's board straight after the last settle.
+    act(() => {
+      store.setState(SETTLE);
+      store.setState({ gameState: played(board, { currentPlayerIndex: 2 }), awaitingInput: null });
+    });
+    lines.push(getText());
+
+    expect(lines).toEqual([
+      'Blitz attacks your territory 1: rolled 3 vs 7. Failed. Territory 1 holds.',
+      'Blitz attacks your territory 3: rolled 9 vs 2. Success. Territory 3 lost.',
+      'Blitz attacks your territory 1: rolled 8 vs 4. Success. Territory 1 lost. Conqueror is thinking.',
+    ]);
+  });
+
+  it('speaks the last bot roll before your turn is armed', () => {
+    const start = makeGameState({ currentPlayerIndex: 1 });
+    store.setState({ ...BOT_TURN, humanPlayerIndex: 0, gameState: start });
+    const { getText } = renderAnnouncer(store);
+
+    const board = played(start);
+    act(() => store.setState(botRoll(board, { from: 2, to: 3, atk: 9, def: 2 })));
+    act(() => {
+      store.setState(SETTLE);
+      store.setState({ gameState: played(board, { currentPlayerIndex: 0 }), awaitingInput: null });
+    });
+    expect(getText()).toBe(
+      'Blitz attacks your territory 3: rolled 9 vs 2. Success. Territory 3 lost.'
+    );
+
+    // startTurn arms input after the reinforcement flash: a separate render.
+    act(() => store.setState({ awaitingInput: 'selectFrom' }));
+    expect(getText()).toBe('Your turn. You have 2 territories. Select a territory to attack from.');
+  });
+
+  /*
+   * A mid-game elimination has no celebration to await, so triggerGameOver
+   * shows the screen in the render that clears the roll that knocked you out.
+   */
+  it('speaks the roll that eliminates you before the game-over line', () => {
+    const start = threePlayerBoard();
+    store.setState({ ...BOT_TURN, humanPlayerIndex: 0, gameState: start });
+    const { getText } = renderAnnouncer(store);
+
+    const board = played(start);
+    act(() => store.setState(botRoll(board, { from: 2, to: 3, atk: 9, def: 2 })));
+    act(() => {
+      store.setState(SETTLE);
+      store.setState({ screen: 'gameOver', humanEliminated: true, gameState: board });
+    });
+    expect(getText()).toBe(
+      'Blitz attacks your territory 3: rolled 9 vs 2. Success. Territory 3 lost. Game over. You were eliminated.'
+    );
+  });
+
+  /*
+   * Spectated rolls all say "Attack: rolled …", and two in a row can match.
+   * The region only speaks a change, so the repeat must not be the same string.
+   */
+  it('still speaks an identical roll that follows in a spectated game', () => {
+    const start = makeGameState({ currentPlayerIndex: 1 });
+    store.setState({ ...BOT_TURN, humanPlayerIndex: null, gameState: start });
+    const { getText } = renderAnnouncer(store);
+    const roll = { attacker: 1, defender: 0, humanPlayerIndex: null, animationPhase: 'battle' };
+
+    let board = played(start);
+    act(() => store.setState(attackState({ ...roll, gameState: board })));
+    expect(getText()).toBe('Rolling dice.');
+    const heard = [];
+    for (let i = 0; i < 2; i++) {
+      board = played(board);
+      act(() => {
+        store.setState(SETTLE);
+        store.setState(attackState({ ...roll, gameState: board }));
+      });
+      heard.push(getText());
+    }
+
+    expect(heard[0]).toBe('Attack: rolled 7 vs 3. Success.');
+    expect(heard[1]).not.toBe(heard[0]);
+    expect(heard[1].trim()).toBe(heard[0]);
+  });
+
+  /*
+   * The same-match rule must still refuse a roll from an abandoned game. Both
+   * boards have played one attack, so only the history entries tell them apart:
+   * a new game on the same seed makes equal entries, never the same ones.
+   */
+  it('does not speak a stale roll on a new game that has played as far', () => {
+    const old = played(makeGameState({ currentPlayerIndex: 1 }));
+    store.setState(botRoll(old, { from: 2, to: 1 }));
+    const { getText } = renderAnnouncer(store);
+    expect(getText()).toBe('Rolling dice.');
+
+    const replacement = played(makeGameState({ currentPlayerIndex: 1 }));
+    expect(replacement.history).toEqual(old.history);
+    act(() => {
+      store.setState(SETTLE);
+      store.setState(botRoll(replacement, { from: 2, to: 3, atk: 9, def: 2 }));
+    });
+    expect(getText()).toBe('Rolling dice.');
+
+    // The replacement's own roll is still spoken across its end of turn.
+    act(() => {
+      store.setState(SETTLE);
+      store.setState({ gameState: played(replacement, { currentPlayerIndex: 0 }) });
+    });
+    expect(getText()).toBe(
+      'Blitz attacks your territory 3: rolled 9 vs 2. Success. Territory 3 lost.'
+    );
+  });
 
   it('says what your won attack took and what it holds now', () => {
     store.setState(

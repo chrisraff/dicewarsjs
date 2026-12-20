@@ -19,7 +19,7 @@ Helper functions:
 - `getAllAIStrategies()`: every entry, hidden ones included.
 - `getAIStrategiesByCategory()`: what the title-screen picker renders. Drops `hidden` entries and splits the rest into `selfPlay` (the personas) and `general` (the hand-written heuristics), each in registry order.
 
-`hidden` in this registry means one thing: not offered in the game-setup picker. A hidden entry still resolves through `getAIById` and `getAIImplementation`. `src/arena/builtInBots.js` has a separate `hidden` flag meaning "kept off competitive surfaces" (arena, tournament, leaderboard). The two sets differ on purpose: since #167, Defensive and Basic are picker-visible as Easy-mode ingredients while staying hidden on the arena side.
+`hidden` in this registry means one thing: not offered in the game-setup picker. A hidden entry still resolves through `getAIById` and `getAIImplementation`. `src/arena/competitiveRoster.js` has a separate `hidden` flag meaning "kept off competitive surfaces" (arena, tournament, leaderboard). The two sets differ on purpose: since #167, Defensive and Basic are picker-visible as Easy-mode ingredients while staying hidden on the arena side.
 
 Difficulty presets live in `src/ai/difficultyModes.js`. Easy, Standard, and Hard are each an explicit 8-slot lineup of registry IDs with slot 0 as the human seat, sliced down to the chosen player count by the title screen. Custom has no lineup; it is the per-slot picker, seeded from the last preset. Every ID in a lineup is validated against `AI_STRATEGIES` at import time, so a typo fails the test suite rather than a player's game.
 
@@ -33,7 +33,7 @@ A seat whose bot fails to load gets `ai_default` plus a visible notice ("Player 
 
 ## Adding a new strategy
 
-`docs/ai/DEVELOPER_GUIDE.md` covers registration step by step: the loader, the registry entry, the pinned picker order in `tests/ai/aiConfig.test.js`, and the arena entry in `src/arena/builtInBots.js`. The one step on the config side it does not cover: to put a new ID in a preset lineup, edit `src/ai/difficultyModes.js`, which validates every ID against `AI_STRATEGIES` at import time.
+`docs/ai/DEVELOPER_GUIDE.md` covers registration step by step: the loader, the registry entry, the pinned picker order in `tests/ai/aiConfig.test.js`, and the arena entry in `src/arena/competitiveRoster.js`. The one step on the config side it does not cover: to put a new ID in a preset lineup, edit `src/ai/difficultyModes.js`, which validates every ID against `AI_STRATEGIES` at import time.
 
 ## Driving games from code
 

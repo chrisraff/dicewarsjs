@@ -6,16 +6,17 @@
  * turn-cap draw (winner null + gameOverReason 'turnLimit') introduced with the browser
  * stalemate guard — a game that reached the turn cap with no conqueror. Also the
  * rule that neither the heading nor the subtitle is ever set in a seat's board
- * color (#220): the winner's seat rides beside the words as a swatch.
+ * color (#220): the winner's seat rides beside the words as a badge.
  */
 
+import { readFileSync } from 'node:fs';
 import { h, render } from 'preact';
 import { act } from 'preact/test-utils';
 import { GameOverScreen } from '../../src/ui/GameOverScreen.jsx';
 import { createGameStore } from '../../src/store/GameStore.js';
 import { PLAYER_COLORS_CSS, COLORBLIND_PLAYER_COLORS_CSS } from '../../src/renderer/constants.js';
 import { THEMES } from '../../src/renderer/themes.js';
-import { contrast, surface, WCAG } from '../helpers/contrast.js';
+import { contrast, WCAG } from '../helpers/contrast.js';
 import { createDailyChallenge } from '../../src/game/dailyChallenge.js';
 import { formatDailyShare } from '../../src/game/dailyShare.js';
 import { isLeaderboardEnabled } from '../../src/game/dailyLeaderboard.js';
@@ -23,7 +24,7 @@ import { createMatchJournal, finishMatchJournal } from '../../src/game/matchJour
 import { createGame } from '../../src/engine/index.js';
 
 /*
- * Agent A's modules. The share text's own wording is pinned in tests/game; what
+ * The share text's own wording is pinned in tests/game. What
  * this screen owes is that it composes the right arguments and puts the result
  * where a player can get at it.
  */
@@ -39,7 +40,18 @@ vi.mock('../../src/game/dailyLeaderboard.js', async importOriginal => ({
   isLeaderboardEnabled: vi.fn(() => false),
 }));
 
+const resultsCSS = readFileSync('src/ui/results.css', 'utf8');
+
 let container;
+
+function btn(label) {
+  return [...container.querySelectorAll('button')].find(b => b.textContent === label);
+}
+
+function rowLabels(selector) {
+  return [...container.querySelectorAll(`${selector} button`)].map(button => button.textContent);
+}
+
 /*
  * A button outside the screen to park focus on. Removed in afterEach rather
  * than inline, so a failing assertion cannot leak a focused control into the
@@ -125,6 +137,15 @@ describe('GameOverScreen', () => {
     expect(container.textContent).toContain('turn limit reached');
   });
 
+  it('keeps the results usable after a board restoration error', () => {
+    const { store } = renderGameOver({ humanEliminated: true, onSpectate: vi.fn() });
+    act(() => store.setState({ error: 'Couldn’t redraw the board.' }));
+    expect(container.querySelector('[role="alert"]').textContent).toContain('redraw the board');
+    expect(container.textContent).toContain('Spectate');
+    act(() => store.setState({ error: null }));
+    expect(container.querySelector('[role="alert"]')).toBeNull();
+  });
+
   it('names the winning bot when there is a winner', () => {
     renderGameOver({ gameState: { winner: 2 }, humanPlayerIndex: 0 });
     expect(container.textContent).toContain('Conqueror wins');
@@ -136,25 +157,66 @@ describe('GameOverScreen', () => {
   // win, and the generic "<name> wins!" subtitle must not render "You wins!".
   it('shows the win heading, and no "You wins!" subtitle, when the human wins', () => {
     renderGameOver({ gameState: { winner: 0 }, humanPlayerIndex: 0 });
-    expect(container.textContent).toContain('W I N');
+    expect(container.textContent).toContain('You win!');
     expect(container.textContent).not.toContain('wins!');
   });
 
-  /*
-   * The heading's letters are spaced by hand, so the gap BETWEEN the words has
-   * to be wider than the gap between letters — and a plain space is not: it
-   * collapses under `white-space: normal` to the same width, and the line reads
-   * as one run. Two NBSPs hold it open. Pinned because they are invisible in a
-   * diff and were once silently flattened into ordinary spaces.
-   */
-  it('holds the word gap in each heading open with non-breaking spaces', () => {
-    renderGameOver({ gameState: { winner: 0 }, humanPlayerIndex: 0 });
-    expect(container.querySelector('h1').textContent).toBe('Y O U\u00A0\u00A0W I N !');
-    act(() => render(null, container));
-    container.remove();
+  it('pairs History with Home after a win and offers a smaller retry without rules', () => {
+    const onHistory = vi.fn();
+    const onRetry = vi.fn();
+    renderGameOver({
+      gameState: { winner: 1 },
+      humanPlayerIndex: 1,
+      onHistory,
+      onRetry,
+      onRules: vi.fn(),
+      onSpectate: vi.fn(),
+    });
+    expect(document.activeElement).toBe(btn('Home'));
+    expect(rowLabels('.result-actions')).toEqual(['Home', 'History']);
+    expect(rowLabels('.result-links')).toEqual(['Try again']);
+    expect(btn('How to play')).toBeUndefined();
+    act(() => btn('History').click());
+    expect(onHistory).toHaveBeenCalledOnce();
+    expect(onRetry).not.toHaveBeenCalled();
+    act(() => btn('Try again').click());
+    expect(onRetry).toHaveBeenCalledOnce();
+  });
 
-    renderGameOver({ gameState: { winner: null } });
-    expect(container.querySelector('h1').textContent).toBe('G A M E\u00A0\u00A0O V E R');
+  it('keeps retry secondary when no recording is available after a win', () => {
+    renderGameOver({
+      gameState: { winner: 0 },
+      humanPlayerIndex: 0,
+      onRetry: vi.fn(),
+      onRules: vi.fn(),
+    });
+    expect(rowLabels('.result-actions')).toEqual(['Home']);
+    expect(rowLabels('.result-links')).toEqual(['Try again']);
+  });
+
+  it('keeps the retry and all three review options after elimination', () => {
+    renderGameOver({
+      humanPlayerIndex: 0,
+      humanEliminated: true,
+      onRetry: vi.fn(),
+      onHistory: vi.fn(),
+      onSpectate: vi.fn(),
+      onRules: vi.fn(),
+    });
+    expect(rowLabels('.result-actions')).toEqual(['Home', 'Try again']);
+    expect(rowLabels('.result-links')).toEqual(['History', 'Spectate', 'How to play']);
+  });
+
+  it.each([
+    [0, 'You win!'],
+    [null, 'Game over'],
+  ])('names the results screen with a readable heading for winner %s', (winner, label) => {
+    renderGameOver({ gameState: { winner }, humanPlayerIndex: 0 });
+    const screen = container.querySelector('main');
+    const heading = screen.querySelector('h1');
+    expect(screen.getAttribute('aria-labelledby')).toBe(heading.id);
+    expect(heading.textContent).toBe(label);
+    expect(heading.querySelector('svg').getAttribute('aria-hidden')).toBe('true');
   });
 
   // A store that never went through startNewGame (no lineup recorded) still
@@ -175,22 +237,36 @@ describe('GameOverScreen', () => {
     expect(container.textContent).not.toContain('turn limit reached');
   });
 
-  // The exit button says HOME — it names the destination, and routes through
+  // The exit button says Home — it names the destination, and routes through
   // onTitle. The rail's name for that screen is the Battle tab (NAV_TABS in
   // menuChrome.jsx), a label a player who only plays never sees: since #182 the
   // rail is hidden on the landing page, and the title's FooterNav filters that tab out.
-  it('labels the exit button HOME, first in its row and named by its own text, and routes it through onTitle', () => {
+  it('labels the exit button Home, first in its row and named by its own text, and routes it through onTitle', () => {
     const onTitle = vi.fn();
-    // With HISTORY and the reference button up too — the row a real game over
+    // With History and the reference button up too — the row a real game over
     // shows — so "first" has neighbours to be first of.
     renderGameOver({ gameState: { winner: 2 }, onTitle, onHistory: vi.fn(), onRules: vi.fn() });
-    const home = [...container.querySelectorAll('button')].find(b => b.textContent === 'HOME');
+    const home = btn('Home');
     expect(home).toBeTruthy();
     expect(home.getAttribute('aria-label')).toBeNull(); // spoken name is the visible name
     // Primary, and first in this screen's own row (App's settings die still precedes it).
     expect([...container.querySelectorAll('button')][0]).toBe(home);
     act(() => home.click());
     expect(onTitle).toHaveBeenCalledTimes(1);
+  });
+
+  it('offers History and, after elimination, Spectate without leaving for Home', () => {
+    const onHistory = vi.fn();
+    const onSpectate = vi.fn();
+    const onTitle = vi.fn();
+    const { store } = renderGameOver({ onHistory, onSpectate, onTitle });
+    expect(btn('Spectate')).toBeUndefined();
+    act(() => store.setState({ humanEliminated: true }));
+    act(() => btn('Spectate').click());
+    act(() => btn('History').click());
+    expect(onHistory).toHaveBeenCalledOnce();
+    expect(onSpectate).toHaveBeenCalledOnce();
+    expect(onTitle).not.toHaveBeenCalled();
   });
 
   // Locks the subtitle branch precedence: a real winner must win over a lingering
@@ -208,12 +284,12 @@ describe('GameOverScreen', () => {
    * which the light theme's near-white panel made unreadable — yellow 1.07:1,
    * cyan 1.02:1, and seat 0's lavender (the human's seat, so the "YOU WIN!"
    * heading) 2.47:1, short of even the large-text 3:1 (#220). Words are the
-   * theme's ink now; the seat rides beside them as a swatch.
+   * theme's ink now; the seat rides beside them as a badge.
    */
   describe('seat color beside the words, never in them (#220)', () => {
     const heading = () => container.querySelector('h1');
     const subtitleLine = () => [...container.querySelectorAll('p')].find(el => el.textContent);
-    const seatSwatch = () => subtitleLine().querySelector('span[aria-hidden="true"]');
+    const seatBadge = () => subtitleLine().querySelector('.tt-badge[aria-hidden="true"]');
 
     // `undefined`, not `{}`: the default row wants the store's real preferences,
     // and a stub would be the one place colorBlindMode came from nowhere.
@@ -225,40 +301,43 @@ describe('GameOverScreen', () => {
     // The human win is the case that used to take seat 0's lavender.
     it.each(palettes)('sets the win heading in the text color (%s)', (_l, _p, preferences) => {
       renderGameOver({ gameState: { winner: 0 }, humanPlayerIndex: 0, preferences });
-      expect(heading().textContent).toContain('W I N');
-      expect(heading().style.color).toBe('var(--ui-text)');
+      expect(heading().textContent).toContain('You win!');
+      expect(heading().closest('.result-head')).toBeTruthy();
+      expect(heading().style.color).toBe('');
     });
 
     it.each(palettes)('sets the loss heading in the text color (%s)', (_l, _p, preferences) => {
       renderGameOver({ gameState: { winner: 2 }, humanPlayerIndex: 0, preferences });
-      expect(heading().textContent).toContain('O V E R');
-      expect(heading().style.color).toBe('var(--ui-text)');
+      expect(heading().textContent).toContain('Game over');
+      expect(heading().closest('.result-head')).toBeTruthy();
+      expect(heading().style.color).toBe('');
     });
 
-    it.each(palettes)('gives the winner subtitle a %s swatch', (_label, palette, preferences) => {
+    it.each(palettes)('gives the winner subtitle a %s badge', (_label, palette, preferences) => {
       renderGameOver({ gameState: { winner: 2 }, humanPlayerIndex: 0, preferences });
       expect(subtitleLine().textContent).toBe('Conqueror wins!');
-      expect(seatSwatch().style.background).toBe(cssColor(palette[2]));
-      expect(subtitleLine().style.color).toBe('var(--ui-text)');
+      expect(seatBadge().style.getPropertyValue('--seat')).toBe(palette[2]);
+      expect(subtitleLine().closest('.result-head')).toBeTruthy();
+      expect(subtitleLine().style.color).toBe('');
     });
 
     /*
-     * The two subtitles that name no seat, so neither may carry a swatch. The
+     * The two subtitles that name no seat, so neither may carry a badge. The
      * elimination one needs a live `winner` beside it to be worth anything: the
      * ordinary loss (someone did win, but the line is about you) is the case
      * where a seat is in hand and must still be left out, and without it a
      * `subtitleSeat = winner` would sail through green.
      */
-    it('gives the eliminated subtitle no swatch, even when another seat won', () => {
+    it('gives the eliminated subtitle no badge, even when another seat won', () => {
       renderGameOver({ gameState: { winner: 2 }, humanPlayerIndex: 0, humanEliminated: true });
       expect(subtitleLine().textContent).toBe('You were eliminated!');
-      expect(seatSwatch()).toBeNull();
+      expect(seatBadge()).toBeNull();
     });
 
-    it('gives the draw subtitle no swatch', () => {
+    it('gives the draw subtitle no badge', () => {
       renderGameOver({ gameState: { winner: null }, gameOverReason: 'turnLimit' });
       expect(subtitleLine().textContent).toBe('Draw: turn limit reached');
-      expect(seatSwatch()).toBeNull();
+      expect(seatBadge()).toBeNull();
     });
 
     /*
@@ -291,21 +370,15 @@ describe('GameOverScreen', () => {
       }
     );
 
-    /*
-     * And the ink the words use does read: measured against this screen's own
-     * panel — the overlay flattened over the page, since it is translucent.
-     */
-    it.each(['dark', 'light'])('clears 4.5:1 in the %s theme', name => {
-      const theme = THEMES[name];
-      const panel = surface(theme.bodyBg, theme.uiOverlayBg);
-      expect(contrast(theme.uiText, panel)).toBeGreaterThanOrEqual(WCAG.AA_TEXT);
+    it('uses theme text on the results header and subtitle', () => {
+      expect(resultsCSS).toMatch(/\.result-head\s*\{[^}]*color:\s*var\(--ui-text\)/);
     });
   });
 
   /*
    * The rules reference, reachable from the end of a game — where a rule you
    * only half-understood is worth looking up. Quieter than its neighbours:
-   * HOME is what you came here to press.
+   * Home is what you came here to press.
    */
   describe('how to play button', () => {
     const rulesBtn = () =>
@@ -317,7 +390,7 @@ describe('GameOverScreen', () => {
       renderGameOver({ gameState: { winner: 2 }, onRules, onTitle });
 
       const button = rulesBtn();
-      expect(button.textContent.trim()).toBe('HOW TO PLAY');
+      expect(button.textContent.trim()).toBe('How to play');
       act(() => button.click());
 
       expect(onRules).toHaveBeenCalledTimes(1);
@@ -331,22 +404,22 @@ describe('GameOverScreen', () => {
   });
 
   // #189: the game ends on its own, so focus is on the canvas or nowhere —
-  // this screen has to take it, and HOME is its primary action.
-  it('moves focus onto HOME when it mounts', () => {
+  // this screen has to take it, and Home is its primary action.
+  it('moves focus onto Home when it mounts', () => {
     renderGameOver({ gameState: { winner: 2 } });
-    const home = [...container.querySelectorAll('button')].find(b => b.textContent === 'HOME');
+    const home = btn('Home');
     expect(document.activeElement).toBe(home);
   });
 
   /*
    * ...and lets the browser scroll it into view. The card scrolls now
    * (`overflowY: auto`, and on a daily it carries the match report and the
-   * share block above the buttons), so on a short window HOME can start below
+   * share block above the buttons), so on a short window Home can start below
    * the fold — where `preventScroll` would leave the keyboard on a control
    * nobody can see. The flag belongs to the screens whose primary control is
    * always already visible, and this stopped being one of them.
    */
-  it('claims HOME without refusing to scroll it into view', () => {
+  it('claims Home without refusing to scroll it into view', () => {
     const focus = vi.spyOn(HTMLElement.prototype, 'focus');
     renderGameOver({ gameState: { winner: 2 } });
     expect(focus).toHaveBeenCalled();
@@ -355,8 +428,8 @@ describe('GameOverScreen', () => {
 
   /*
    * ...unless the card carries a scored daily result. Then the report and the
-   * share block sit ABOVE the button row, HOME is the last thing in the DOM,
-   * and claiming it there put COPY RESULT, the name field and POST behind a
+   * share block sit above the button row. Focusing Home first meant
+   * reaching Copy result, the name field and Post required
    * Shift+Tab — while the focus scroll pushed the result itself off the top of
    * a phone screen. The one claim goes to the block's first control instead.
    */
@@ -378,23 +451,21 @@ describe('GameOverScreen', () => {
     document.body.appendChild(container);
     act(() => render(h(GameOverScreen, { store, onTitle: vi.fn() }), container));
 
-    const copy = [...container.querySelectorAll('button')].find(
-      b => b.textContent === 'COPY RESULT'
-    );
+    const copy = btn('Copy result');
     expect(document.activeElement).toBe(copy);
     // Still exactly one claim, and still not `preventScroll` — the card
     // scrolls, so refusing to scroll would strand the keyboard off screen.
   });
 
-  /* A practice run has no share block, so HOME is the primary action again. */
-  it('keeps HOME for a practice daily run', () => {
+  /* A practice run has no share block, so Home is the primary action again. */
+  it('keeps Home for a practice daily run', () => {
     renderGameOver({
       gameState: { winner: 2 },
       humanPlayerIndex: 0,
       dailyChallenge: { ...createDailyChallenge('2026-09-07'), practice: true },
       dailyResult: { available: true, official: false, streak: 3, record: null },
     });
-    const home = [...container.querySelectorAll('button')].find(b => b.textContent === 'HOME');
+    const home = btn('Home');
     expect(document.activeElement).toBe(home);
   });
 
@@ -407,20 +478,20 @@ describe('GameOverScreen', () => {
     expect(document.activeElement).toBe(parked);
   });
 
-  // ...and takes HOME the moment that card closes: the one claim, deferred.
-  it('claims HOME once the rules card closes', () => {
+  // ...and takes Home the moment that card closes: the one claim, deferred.
+  it('claims Home once the rules card closes', () => {
     parkFocusOutside();
     const { store } = renderGameOver({ gameState: { winner: 2 }, rulesOpen: true });
 
     act(() => store.setState({ rulesOpen: false }));
-    const home = [...container.querySelectorAll('button')].find(b => b.textContent === 'HOME');
+    const home = btn('Home');
     expect(document.activeElement).toBe(home);
   });
 
   // Exactly once: a card opened afterwards from this screen hands focus back
   // to whatever opened it (RulesModal's job), and this effect must not
-  // second-guess that by grabbing HOME again.
-  it('does not take HOME a second time when a later card closes', () => {
+  // second-guess that by grabbing Home again.
+  it('does not take Home a second time when a later card closes', () => {
     const { store } = renderGameOver({ gameState: { winner: 2 } });
     const parked = parkFocusOutside();
 
@@ -430,33 +501,25 @@ describe('GameOverScreen', () => {
   });
 });
 
-describe('GameOverScreen — heading legibility (#220)', () => {
-  /*
-   * This heading sits on the screen's own overlay, not the board, so its shadow
-   * is depth rather than legibility — but it was a fixed dark one, which the
-   * light theme turned into a smudge under navy text. The halo token is the
-   * theme-aware version: dark ink under white, near-invisible pale ink in the
-   * light theme, whose own ink is pale.
-   */
-  it('draws the heading shadow from the halo token', () => {
-    renderGameOver({ gameState: { winner: 2 } });
-    expect(container.querySelector('h1').style.textShadow).toBe('var(--ui-text-halo)');
-  });
-
-  // What actually carries the heading, shadow or no shadow: the overlay it sits
-  // on, flattened over the page since it is translucent.
-  it.each(['dark', 'light'])('reads at 4.5:1 on the %s overlay', name => {
+describe('GameOverScreen — results card contrast (#220)', () => {
+  it.each(['dark', 'light'])('keeps text and the campaign graph legible in %s', name => {
     const theme = THEMES[name];
-    const backing = surface(theme.bodyBg, theme.uiOverlayBg);
-    expect(contrast(theme.uiText, backing)).toBeGreaterThanOrEqual(WCAG.AA_TEXT);
+    for (const background of [theme.uiTableSurface, theme.uiTableBase]) {
+      expect(contrast(theme.uiText, background)).toBeGreaterThanOrEqual(WCAG.AA_TEXT);
+      expect(contrast(theme.uiTableMuted, background)).toBeGreaterThanOrEqual(WCAG.AA_TEXT);
+    }
+    expect(contrast(theme.uiTableAccent, theme.uiTableBase)).toBeGreaterThanOrEqual(
+      WCAG.AA_NON_TEXT
+    );
+    expect(contrast(theme.uiDanger, theme.uiPanelBg)).toBeGreaterThanOrEqual(WCAG.AA_TEXT);
   });
 });
 
 /*
  * The end of a Daily Conquest run — the only screen where the scored result is
  * in the player's hands. Two decisions are on trial here: that the FIRST
- * finished attempt is the scored one (so the replay button says PRACTICE
- * AGAIN, not TRY AGAIN, and a later run says outright that it is not scored),
+ * finished attempt is the scored one (so the replay button says Practice again
+ * and a later run says outright that it is unscored),
  * and that the result can leave the browser — copied, shared, posted — without
  * the page ever depending on a clipboard or a network that might not be there.
  */
@@ -509,30 +572,40 @@ describe('GameOverScreen — a scored daily result', () => {
       ...overrides,
     });
 
-  const btn = label =>
-    [...container.querySelectorAll('button')].find(b => b.textContent.startsWith(label));
+  it('marks the final land count when the chart starts and ends on turn zero', () => {
+    renderDaily();
+    const chart = container.querySelector('svg[role="img"]');
+    const end = chart.querySelector('circle');
+    const [x, y] = chart
+      .querySelector('polyline')
+      .getAttribute('points')
+      .split(' ')
+      .at(-1)
+      .split(',');
+    expect(x).toBe('0');
+    expect(end.getAttribute('cx')).toBe(x);
+    expect(end.getAttribute('cy')).toBe(y);
+  });
 
   describe('the button row', () => {
-    it('labels the replay button PRACTICE AGAIN on a daily, and puts HOME first', () => {
+    it('puts Practice again below Home and History after a daily win', () => {
       const onRetry = vi.fn();
       renderDaily({ onRetry, onHistory: vi.fn(), onRules: vi.fn() });
 
-      const labels = [...container.querySelectorAll('button')]
-        .map(b => b.textContent.trim())
-        .filter(label => !label.startsWith('COPY') && label !== 'SHARE' && label !== 'POST');
-      expect(labels).toEqual(['HOME', 'PRACTICE AGAIN', 'HISTORY', 'HOW TO PLAY']);
+      expect(rowLabels('.result-actions')).toEqual(['Home', 'History']);
+      expect(rowLabels('.result-links')).toEqual(['Practice again']);
 
-      act(() => btn('PRACTICE AGAIN').click());
+      act(() => btn('Practice again').click());
       expect(onRetry).toHaveBeenCalledTimes(1);
     });
 
-    it('keeps TRY AGAIN for an ordinary game', () => {
+    it('keeps Try again for an ordinary game', () => {
       const onRetry = vi.fn();
       renderGameOver({ gameState: { winner: 2 }, onRetry });
 
-      expect(btn('TRY AGAIN')).toBeTruthy();
-      expect(btn('PRACTICE AGAIN')).toBeUndefined();
-      act(() => btn('TRY AGAIN').click());
+      expect(btn('Try again')).toBeTruthy();
+      expect(btn('Practice again')).toBeUndefined();
+      act(() => btn('Try again').click());
       expect(onRetry).toHaveBeenCalledTimes(1);
     });
   });
@@ -596,22 +669,22 @@ describe('GameOverScreen — a scored daily result', () => {
         onSubmitScore: vi.fn(),
       });
 
-      expect(btn('COPY RESULT')).toBeTruthy();
-      expect(btn('POST')).toBeTruthy();
+      expect(btn('Copy result')).toBeTruthy();
+      expect(btn('Post')).toBeTruthy();
       expect(formatDailyShare).toHaveBeenCalledWith(expect.objectContaining({ turns: 9 }));
     });
 
     /* No verdict from the controller means nothing to share. */
     it('shows no block at all without an outcome', () => {
       renderDaily({ dailyResult: { available: true, official: true, streak: 3, record: null } });
-      expect(btn('COPY RESULT')).toBeUndefined();
+      expect(btn('Copy result')).toBeUndefined();
     });
 
     /*
      * The confirmation is a SIBLING of the buttons, not part of one's name. It
-     * used to be a live span inside COPY RESULT, which mutates the accessible
+     * used to be a live span inside Copy result, which mutates the accessible
      * name of the control the player is standing on — a change screen readers
-     * announce inconsistently, and one that leaves the button called "COPY
+     * announce inconsistently, and one that leaves the button called "Copy
      * RESULT · Copied" for as long as it is up. The live element is also
      * present and empty BEFORE the copy: a region that only appears once there
      * is something to say is not reliably announced at all.
@@ -627,7 +700,7 @@ describe('GameOverScreen — a scored daily result', () => {
       expect(live.closest('button')).toBeNull();
 
       await act(async () => {
-        btn('COPY RESULT').click();
+        btn('Copy result').click();
         for (let i = 0; i < 5; i += 1) await Promise.resolve();
       });
 
@@ -635,7 +708,7 @@ describe('GameOverScreen — a scored daily result', () => {
       expect(container.querySelector('[aria-live]').textContent).toContain('Copied');
       // Visible, unlike the post confirmation: no other control shows it.
       expect(container.querySelector('[aria-live] span').className).toBeFalsy();
-      expect(btn('COPY RESULT').textContent).toBe('COPY RESULT');
+      expect(btn('Copy result').textContent).toBe('Copy result');
       // Exactly one, and it is not a second `role="status"`: this screen already
       // has one live region of that kind and it is App's ScreenReaderAnnouncer.
       expect(container.querySelectorAll('[aria-live]')).toHaveLength(1);
@@ -644,7 +717,7 @@ describe('GameOverScreen — a scored daily result', () => {
     });
 
     /*
-     * A live region speaks when its text CHANGES, so a second COPY that set
+     * A live region speaks when its text CHANGES, so a second Copy that set
      * "Copied" over the identical "Copied" already up announced nothing at all
      * — the button appeared to do nothing for anyone not watching the pixels.
      * Every line now clears the region first, and the empty render in between
@@ -658,7 +731,7 @@ describe('GameOverScreen — a scored daily result', () => {
 
       const press = async () => {
         await act(async () => {
-          btn('COPY RESULT').click();
+          btn('Copy result').click();
           for (let i = 0; i < 5; i += 1) await Promise.resolve();
         });
       };
@@ -667,7 +740,7 @@ describe('GameOverScreen — a scored daily result', () => {
       expect(live().textContent).toBe('Copied');
 
       // The second press, mid-flight: the line is empty before it is said again.
-      act(() => btn('COPY RESULT').click());
+      act(() => btn('Copy result').click());
       expect(live().textContent).toBe('');
       await act(async () => {
         for (let i = 0; i < 5; i += 1) await Promise.resolve();
@@ -683,7 +756,7 @@ describe('GameOverScreen — a scored daily result', () => {
       vi.stubGlobal('navigator', {});
       renderDaily();
 
-      act(() => btn('COPY RESULT').click());
+      act(() => btn('Copy result').click());
 
       const field = container.querySelector('textarea');
       expect(field.value).toBe('SHARE TEXT');
@@ -698,7 +771,7 @@ describe('GameOverScreen — a scored daily result', () => {
       renderDaily();
 
       await act(async () => {
-        btn('COPY RESULT').click();
+        btn('Copy result').click();
         for (let i = 0; i < 5; i += 1) await Promise.resolve();
       });
 
@@ -707,16 +780,16 @@ describe('GameOverScreen — a scored daily result', () => {
       vi.unstubAllGlobals();
     });
 
-    it('offers SHARE only where the platform has a share sheet', () => {
+    it('offers Share only where the platform has a share sheet', () => {
       vi.stubGlobal('navigator', { clipboard: { writeText: vi.fn() } });
       renderDaily();
-      expect(btn('SHARE')).toBeUndefined();
+      expect(btn('Share')).toBeUndefined();
       act(() => render(null, container));
 
       const share = vi.fn().mockResolvedValue(undefined);
       vi.stubGlobal('navigator', { share, clipboard: { writeText: vi.fn() } });
       renderDaily();
-      act(() => btn('SHARE').click());
+      act(() => btn('Share').click());
       expect(share).toHaveBeenCalledWith({ text: 'SHARE TEXT' });
       vi.unstubAllGlobals();
     });
@@ -728,7 +801,7 @@ describe('GameOverScreen — a scored daily result', () => {
       renderDaily();
 
       await act(async () => {
-        btn('SHARE').click();
+        btn('Share').click();
         for (let i = 0; i < 5; i += 1) await Promise.resolve();
       });
 
@@ -745,7 +818,7 @@ describe('GameOverScreen — a scored daily result', () => {
       renderDaily();
 
       await act(async () => {
-        btn('SHARE').click();
+        btn('Share').click();
         for (let i = 0; i < 5; i += 1) await Promise.resolve();
       });
 
@@ -761,7 +834,7 @@ describe('GameOverScreen — a scored daily result', () => {
     it('is absent entirely when no leaderboard is configured', () => {
       isLeaderboardEnabled.mockReturnValue(false);
       renderDaily({ onSubmitScore: vi.fn() });
-      expect(btn('POST')).toBeUndefined();
+      expect(btn('Post')).toBeUndefined();
       expect(container.querySelector('input')).toBeNull();
     });
 
@@ -786,7 +859,7 @@ describe('GameOverScreen — a scored daily result', () => {
       renderDaily({ onSubmitScore });
 
       typeName('ACE');
-      const posting = btn('POST');
+      const posting = btn('Post');
       posting.focus();
       await act(async () => {
         posting.click();
@@ -823,7 +896,7 @@ describe('GameOverScreen — a scored daily result', () => {
 
       typeName('  big   ace  ');
       await act(async () => {
-        btn('POST').click();
+        btn('Post').click();
         for (let i = 0; i < 5; i += 1) await Promise.resolve();
       });
 
@@ -841,7 +914,7 @@ describe('GameOverScreen — a scored daily result', () => {
 
       typeName('ACE');
       const form = container.querySelector('form');
-      expect(btn('POST').getAttribute('type')).toBe('submit');
+      expect(btn('Post').getAttribute('type')).toBe('submit');
       await act(async () => {
         form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
         for (let i = 0; i < 5; i += 1) await Promise.resolve();
@@ -891,18 +964,16 @@ describe('GameOverScreen — a scored daily result', () => {
       renderDaily({ onSubmitScore });
 
       await act(async () => {
-        btn('POST').click();
+        btn('Post').click();
         for (let i = 0; i < 5; i += 1) await Promise.resolve();
       });
 
       const live = container.querySelector('[aria-live]');
       expect(live.textContent).toBe('That name is taken.');
       expect(live.className).toContain('dw-daily-live-error');
-      expect(container.querySelector('style').textContent).toContain(
-        '.dw-daily-live-error { color: var(--ui-danger); }'
-      );
+      expect(resultsCSS).toMatch(/\.dw-daily-live-error\s*\{[^}]*color:\s*var\(--ui-danger\)/);
       // Still postable: the name may just need changing.
-      expect(btn('POST')).toBeTruthy();
+      expect(btn('Post')).toBeTruthy();
       expect(container.querySelector('input').readOnly).toBe(false);
       // ...and the field the message is about says it is the one at fault, and
       // points at the line saying why.
@@ -925,7 +996,7 @@ describe('GameOverScreen — a scored daily result', () => {
       renderDaily({ onSubmitScore: vi.fn().mockRejectedValue(boom) });
 
       await act(async () => {
-        btn('POST').click();
+        btn('Post').click();
         for (let i = 0; i < 5; i += 1) await Promise.resolve();
       });
 
@@ -935,7 +1006,7 @@ describe('GameOverScreen — a scored daily result', () => {
       expect(error).toHaveBeenCalledWith('[Daily Conquest] Submission failed:', boom);
       // Still postable, and still the danger color.
       expect(live.className).toContain('dw-daily-live-error');
-      expect(btn('POST')).toBeTruthy();
+      expect(btn('Post')).toBeTruthy();
     });
 
     /* A double-tap must not post twice; the control stays in the tab order
@@ -950,8 +1021,8 @@ describe('GameOverScreen — a scored daily result', () => {
       );
       renderDaily({ onSubmitScore });
 
-      act(() => btn('POST').click());
-      const posting = btn('POSTING');
+      act(() => btn('Post').click());
+      const posting = btn('Posting…');
       expect(posting.getAttribute('aria-disabled')).toBe('true');
       expect(posting.hasAttribute('disabled')).toBe(false);
       act(() => posting.click());
@@ -979,13 +1050,13 @@ describe('GameOverScreen — a scored daily result', () => {
 
     /* An already-submitted result comes back as the confirmation, on the same
        row, with the field read-only — never a second chance to post. */
-    it('shows the recorded submission in place of the POST action', () => {
+    it('shows the recorded submission in place of the Post action', () => {
       renderDaily({
         dailyResult: officialResult({}, { official: { submission: { name: 'ACE', rank: 4 } } }),
         onSubmitScore: vi.fn(),
       });
       expect(container.textContent).toContain('Posted as ACE · #4');
-      expect(btn('POST')).toBeUndefined();
+      expect(btn('Post')).toBeUndefined();
       expect(container.querySelector('input').readOnly).toBe(true);
       expect(container.querySelector('input').value).toBe('ACE');
     });
@@ -1012,9 +1083,9 @@ describe('GameOverScreen — a scored daily result', () => {
       });
 
       expect(container.textContent).toContain('Practice run · not scored');
-      expect(btn('COPY RESULT')).toBeUndefined();
-      expect(btn('POST')).toBeUndefined();
-      expect(btn('PRACTICE AGAIN')).toBeTruthy();
+      expect(btn('Copy result')).toBeUndefined();
+      expect(btn('Post')).toBeUndefined();
+      expect(btn('Practice again')).toBeTruthy();
     });
   });
 });

@@ -3,17 +3,8 @@
  * D-27 UI regression: the Arena and Tournament bot-selection screens must render
  * the *player-visible* roster only.
  *
- * The whole point of [D-27] is that players see the three self-play personas and
- * NOT the internal dev-harness nets (`BC`/`PPO`). `builtInBotsRegistry.test.js`
- * pins the DATA contract (`PLAYER_VISIBLE_BOTS` composition), but the screens could
- * still regress at the UI seam: both were rerouted `BUILT_IN_BOTS` →
- * `PLAYER_VISIBLE_BOTS`, and swapping that one import back would re-leak BC/PPO into
- * the picker with every data-layer test still green. These render tests assert the
- * actual rendered buttons, so that regression turns red here.
- *
- * Selection state on these pickers is conveyed solely by `aria-pressed`
- * (menuChrome's `.dw-opt` styling keys off it), so its default + toggle wiring
- * is pinned here too.
+ * The roster metadata used by the pickers must track the competitive
+ * worker without exposing the development-only or Easy-only bots.
  */
 import { h, render } from 'preact';
 import { act } from 'preact/test-utils';

@@ -1,230 +1,173 @@
-/**
- * Online Leaderboard Screen
- *
- * Fetches leaderboard data from static JSON and displays bot rankings.
- * Surfaces the run's flagged (excluded) bots as a note, so an exclusion is visible
- * rather than silent (#137). Lists notable replays and delegates viewing to the
- * parent via onViewReplay.
- *
- * @module ui/OnlineLeaderboardScreen
- */
+import { useState, useEffect, useRef } from 'preact/hooks';
+import { prepareReplay } from '../controller/sharedReplay.js';
+import { Leaderboard, flagBadgeText } from './Leaderboard.jsx';
+import { MenuScreen } from './menuChrome.jsx';
+import { TableIcon } from './tabletopIcons.jsx';
+import { AddBotViaGithub } from './AddBotViaGithub.jsx';
 
-import { useState, useEffect } from 'preact/hooks';
-import { Leaderboard, flagBadgeText, FLAG_COLOR } from './Leaderboard.jsx';
-import { MenuScreen, MENU_STYLE } from './menuChrome.jsx';
+async function loadJson(path, signal) {
+  const response = await fetch(path, { signal });
+  if (!response.ok) throw new Error(`HTTP ${response.status}`);
+  return response.json();
+}
 
-/* Screen-specific styles; everything shared comes from MENU_STYLE / dw-* classes. */
-const STYLE = {
-  subtitle: {
-    ...MENU_STYLE.statsRow,
-    marginTop: '-0.6rem',
-    marginBottom: '1.4rem',
-  },
-  tableSection: {
-    maxWidth: '620px',
-  },
-  replayList: {
-    listStyle: 'none',
-    padding: 0,
-    margin: 0,
-    textAlign: 'left',
-  },
-  replayItem: {
-    display: 'flex',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-    gap: '0.8rem',
-    padding: '0.45rem 0.2rem',
-    borderBottom: '1px solid var(--ui-border)',
-    fontFamily: 'Roboto, sans-serif',
-    fontSize: '0.85rem',
-    color: 'var(--ui-text)',
-  },
-  /* Compact classic button: thinner rim so the double edge survives the size. */
-  watchBtn: {
-    fontSize: '0.72rem',
-    padding: '0.2rem 0.7rem',
-    borderWidth: '2px',
-    borderRadius: '8px',
-    boxShadow: 'inset 0 0 0 2px #cccccc, 0 2px 0 rgba(0, 0, 0, 0.3)',
-    flexShrink: 0,
-  },
-  message: {
-    fontFamily: 'Roboto, sans-serif',
-    fontSize: '1rem',
-    color: 'var(--ui-text-muted)',
-    textShadow: 'var(--ui-text-halo)',
-    textAlign: 'center',
-    margin: '1.5rem 0',
-  },
-  errorText: {
-    fontFamily: 'Roboto, sans-serif',
-    fontSize: '0.9rem',
-    color: 'var(--ui-accent)',
-    textAlign: 'center',
-    margin: '0.5rem 0 1rem',
-  },
-  flaggedNote: {
-    fontFamily: 'Roboto, sans-serif',
-    fontSize: '0.8rem',
-    color: 'var(--ui-text-muted)',
-    textShadow: 'var(--ui-text-halo)',
-    textAlign: 'left',
-    margin: '0.5rem 0.2rem 0',
-  },
-  flaggedBot: {
-    color: FLAG_COLOR,
-    whiteSpace: 'nowrap',
-  },
-};
-
-/**
- * @param {Object} props
- * @param {(replay: Object) => void} props.onViewReplay
- */
-export function OnlineLeaderboardScreen({ onViewReplay }) {
-  const [data, setData] = useState(null);
+function NotableMatches({ replays, onViewReplay }) {
+  const pending = useRef(null);
+  const [loading, setLoading] = useState(null);
   const [error, setError] = useState(null);
-  const [replayError, setReplayError] = useState(null);
-  const [loadingReplay, setLoadingReplay] = useState(null);
+  useEffect(() => () => pending.current?.abort(), []);
 
-  const fetchLeaderboard = () => {
-    setData(null);
+  async function watch(file, button) {
+    if (pending.current) return;
+    pending.current = new AbortController();
+    const { signal } = pending.current;
+    setLoading(file);
     setError(null);
-    fetch('data/leaderboard.json')
-      .then(res => {
-        if (!res.ok) throw new Error(`HTTP ${res.status}`);
-        return res.json();
-      })
-      .then(setData)
-      .catch(err => setError(`Could not load leaderboard: ${err.message}`));
-  };
-
-  useEffect(fetchLeaderboard, []);
-
-  const handleViewReplay = async replayFile => {
-    setReplayError(null);
-    setLoadingReplay(replayFile);
+    let replay = null;
     try {
-      const res = await fetch(`data/replays/${replayFile}`);
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      const replay = await res.json();
-      onViewReplay(replay);
+      const recording = await loadJson(`data/replays/${file}`, signal);
+      if (!signal.aborted) replay = prepareReplay(recording);
     } catch (err) {
-      setReplayError(`Could not load replay: ${err.message}`);
+      if (!signal.aborted) {
+        console.warn('[Leaderboard] Could not load replay:', err);
+        setError(`Could not load replay: ${err.message}`);
+      }
     } finally {
-      setLoadingReplay(null);
+      if (!signal.aborted) setLoading(null);
+      pending.current = null;
     }
-  };
-
-  if (error) {
-    return (
-      <MenuScreen title="LEADERBOARD">
-        <p style={STYLE.errorText}>{error}</p>
-        <div style={MENU_STYLE.buttonRow}>
-          <button className="dw-btn" style={MENU_STYLE.secondaryBtn} onClick={fetchLeaderboard}>
-            RETRY
-          </button>
-        </div>
-      </MenuScreen>
-    );
+    // Switching tabs while loading must never drag the player back to a replay.
+    // Navigation errors are not load errors, so they propagate instead of being shown here.
+    if (replay && !signal.aborted) onViewReplay(replay, button);
   }
-
-  if (!data) {
-    return (
-      <MenuScreen title="LEADERBOARD">
-        <p style={STYLE.message}>Loading...</p>
-      </MenuScreen>
-    );
-  }
-
-  const hasResults = data.bots && data.bots.length > 0;
-  // Read-side tolerance only: leaderboard.json published before #137 has no `flagged`
-  // field. The write side (scripts/lib/online-tournament.mjs) still refuses to build
-  // outputs without one — don't mirror this default there.
-  const flagged = data.flagged || [];
 
   return (
-    <MenuScreen title="LEADERBOARD">
-      {data.updatedAt && (
-        <p className="dw-anim-fade" style={STYLE.subtitle}>
-          {data.tournamentCount} tournament{data.tournamentCount !== 1 ? 's' : ''} &middot;{' '}
-          {data.totalGamesPlayed} games &middot; Updated{' '}
-          {new Date(data.updatedAt).toLocaleDateString()}
+    <section className="tt-card lb-matches">
+      <h2>Notable matches</h2>
+      {error && (
+        <p role="alert" className="hub-error">
+          {error}
         </p>
       )}
+      <ol>
+        {replays.map(({ file, bots, turns, winner }, index) => (
+          <li key={file}>
+            <details>
+              <summary>
+                <span>{winner ? `${winner} wins` : `Match ${index + 1}`}</span>
+                <span>
+                  {turns} turns · {bots.length} bots <TableIcon name="chevron" />
+                </span>
+              </summary>
+              <p>{bots.join(', ')}</p>
+            </details>
+            <button
+              type="button"
+              className="tt-button tt-small"
+              aria-label={`Watch match ${index + 1}`}
+              disabled={loading != null}
+              onClick={event => watch(file, event.currentTarget)}
+            >
+              <TableIcon name="eye" />
+              {loading === file ? 'Loading…' : 'Watch'}
+            </button>
+          </li>
+        ))}
+      </ol>
+    </section>
+  );
+}
 
-      {/* Two ways to be empty: no tournament has ever run (the placeholder file), or every
-          bot in a real run was flagged — where "check back after the first run" would
-          contradict the tournament count above and the exclusion note below (#175). */}
-      {!hasResults && (
-        <p style={STYLE.message}>
+function Standings({ data, colorBlind }) {
+  return (
+    <section className="tt-card lb-card" aria-label="Rankings">
+      {data.bots?.length ? (
+        <Leaderboard bots={data.bots} colorBlind={colorBlind} />
+      ) : (
+        <p>
           {data.tournamentCount > 0
             ? 'No ranked bots this run.'
             : 'No tournament results yet. Check back after the first run!'}
         </p>
       )}
+      {/* Older files lack flagged. Keep the note visible even if every bot failed. */}
+      {data.flagged?.length > 0 && (
+        <p className="lb-exclusions">
+          Excluded this run because of errors on most turns{' '}
+          {data.flagged.map(f => (
+            <span key={f.name} className="lb-flag">
+              {f.name} ({flagBadgeText(f)})
+            </span>
+          ))}
+        </p>
+      )}
+    </section>
+  );
+}
 
-      {hasResults && (
-        <div className="dw-anim-fade" style={{ ...MENU_STYLE.section, ...STYLE.tableSection }}>
-          <div style={MENU_STYLE.panel}>
-            <Leaderboard bots={data.bots} />
-          </div>
+export function OnlineLeaderboardScreen({ onViewReplay, colorBlind }) {
+  const [data, setData] = useState(null);
+  const [attempt, setAttempt] = useState(0);
+  const [error, setError] = useState(null);
+
+  useEffect(() => {
+    const request = new AbortController();
+    loadJson('data/leaderboard.json', request.signal)
+      .then(json => {
+        if (!request.signal.aborted) setData(json);
+      })
+      .catch(err => {
+        if (!request.signal.aborted) setError(`Could not load leaderboard: ${err.message}`);
+      });
+    return () => request.abort();
+  }, [attempt]);
+
+  const subtitle = data?.updatedAt && (
+    <>
+      {data.tournamentCount.toLocaleString()} tournament{data.tournamentCount !== 1 ? 's' : ''} ·{' '}
+      {data.totalGamesPlayed.toLocaleString()} {data.totalGamesPlayed === 1 ? 'game' : 'games'} ·
+      Updated{' '}
+      <time dateTime={data.updatedAt}>
+        {new Date(data.updatedAt).toLocaleDateString(undefined, {
+          month: 'short',
+          day: 'numeric',
+          year: 'numeric',
+        })}
+      </time>
+    </>
+  );
+  const matches = data?.replays?.length > 0 && Boolean(onViewReplay);
+
+  return (
+    <MenuScreen title="Leaderboard" subtitle={subtitle}>
+      {data ? (
+        <div className={matches ? 'lb-layout' : 'lb-solo'}>
+          <Standings data={data} colorBlind={colorBlind} />
+          {matches && <NotableMatches replays={data.replays} onViewReplay={onViewReplay} />}
+        </div>
+      ) : (
+        <div className="tt-card lb-message" aria-live="polite">
+          {error ? (
+            <>
+              <p className="hub-error">{error}</p>
+              <button
+                type="button"
+                className="tt-button"
+                onClick={() => {
+                  setError(null);
+                  setAttempt(attempt + 1);
+                }}
+              >
+                <TableIcon name="refresh" />
+                Retry
+              </button>
+            </>
+          ) : (
+            'Loading…'
+          )}
         </div>
       )}
-
-      {/* Excluded bots get a note, not a ranked row: they're absent from `bots` by design
-          (a broken bot's ELO is noise), so without this the exclusion is invisible here.
-          Rendered outside the hasResults block so it survives an all-flagged run. */}
-      {flagged.length > 0 && (
-        <div className="dw-anim-fade" style={{ ...MENU_STYLE.section, ...STYLE.tableSection }}>
-          <p
-            style={STYLE.flaggedNote}
-            title={
-              'These bots errored on most of their turns this run, so their win% / ELO is ' +
-              'not a meaningful measurement. They are excluded from the rankings (and from ' +
-              'ELO carry-over) rather than ranked on noise.'
-            }
-          >
-            Excluded this run as broken:{' '}
-            {flagged.map((f, i) => (
-              <span key={f.name}>
-                {i > 0 && ', '}
-                <span style={STYLE.flaggedBot}>
-                  {f.name} ({flagBadgeText(f)})
-                </span>
-              </span>
-            ))}
-          </p>
-        </div>
-      )}
-
-      {data.replays && data.replays.length > 0 && (
-        <div className="dw-anim-fade" style={{ ...MENU_STYLE.section, ...STYLE.tableSection }}>
-          <div style={MENU_STYLE.eyebrow}>Notable matches</div>
-          {replayError && <p style={STYLE.errorText}>{replayError}</p>}
-          <div style={MENU_STYLE.panel}>
-            <ul style={STYLE.replayList}>
-              {data.replays.map(r => (
-                <li key={r.file} style={STYLE.replayItem}>
-                  <span>
-                    {r.bots.join(' vs ')} &middot; {r.turns} turns
-                    {r.winner && ` (${r.winner} wins)`}
-                  </span>
-                  <button
-                    className="dw-btn"
-                    style={STYLE.watchBtn}
-                    disabled={loadingReplay === r.file}
-                    onClick={() => handleViewReplay(r.file)}
-                  >
-                    {loadingReplay === r.file ? '...' : 'WATCH'}
-                  </button>
-                </li>
-              ))}
-            </ul>
-          </div>
-        </div>
-      )}
+      <AddBotViaGithub />
     </MenuScreen>
   );
 }

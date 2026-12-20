@@ -2,7 +2,7 @@
 
 DiceWarsJS is a turn-based territory conquest game played on a hexagonal grid. Players roll dice to attack adjacent territories. The last player standing wins.
 
-The game ships its own short version of this page: the **HOW TO PLAY** card, reachable from the title screen, the in-game bar and the game-over screen (`src/ui/RulesModal.jsx`). This document is the long form. If the two ever disagree, the engine decides.
+The [**How to play** card](../src/ui/RulesModal.jsx) summarizes these rules. Open it from the home screen, during a game or after a loss or draw. If the card and this guide ever disagree, the engine decides.
 
 ## Setup
 
@@ -19,12 +19,11 @@ Each turn has two phases:
 
 ### 1. Attack phase
 
-On your turn, you may make as many attacks as you want. To attack:
+On your turn, you may make as many attacks as you want.
 
-- Choose one of **your** territories with **more than 1 die**
-- Choose an **adjacent enemy** territory
-- Both sides roll their dice and sum the results
-- **Attacker wins** if their total is **strictly greater** than the defender's total (ties go to the defender)
+1. Choose one of **your** territories with **at least two dice**.
+2. Choose an **adjacent enemy** territory. The preview below the board shows the chance of winning, including any luck handicap, and how many reinforcements a win would earn at turn end. You can compare targets or clear the selection without rolling.
+3. Select the same target again or choose **Roll dice** to attack. The shortcut is on by default. Turn off **Reselect target to roll** in Settings to require the button. Both sides roll their dice and sum the results. The **attacker wins** if their total is **strictly greater** than the defender's total. Ties go to the defender.
 
 If the attacker wins:
 
@@ -36,7 +35,7 @@ If the attacker loses:
 - The attacking territory is reduced to **1 die**
 - The defending territory keeps all its dice
 
-You may attack multiple times per turn with different territories. When you're done attacking (or have no valid attacks), your turn ends.
+When you're done attacking or have no valid attacks, choose **End turn**.
 
 ### 2. Reinforcement phase
 
@@ -55,7 +54,7 @@ The engine itself never stops short of total conquest, so each surface caps a ga
 
 ## Luck handicap (advantage dice)
 
-An optional, off-by-default difficulty aid for one seat. It is offered only under the **Custom** lineup. The Easy / Standard / Hard presets always play fair dice, and picking one puts the handicap back to off. To play a preset's lineup with luck, pick the preset, then Custom (which keeps that lineup), then a rung.
+An optional, off-by-default difficulty aid for one seat. It is offered only under the **Custom** lineup. The Easy / Standard / Hard presets always play fair dice, and picking one puts the handicap back to off. To play a preset's lineup with luck, pick the preset, then Custom (which keeps that lineup), then a rung, then Apply.
 
 At handicap level `k`, the handicapped player rolls `n + k` dice wherever they would normally roll `n`, then **drops the `k` lowest** and keeps the rest. It applies to **both** attacking and defending, and only to the configured seat. Every other player rolls normally. Everything else is unchanged: the kept dice are the real faces shown by the battle animation and they sum to the displayed total, and **ties still go to the defender**.
 

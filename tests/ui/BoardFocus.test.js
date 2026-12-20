@@ -94,9 +94,23 @@ describe('BoardFocus — the group', () => {
     renderBoard();
     expect(group()).toBeTruthy();
     expect(group().getAttribute('aria-label')).toBe(
-      'Game board. Arrow keys move between territories, Enter attacks, E ends your turn'
+      'Game board. Arrow keys move between territories. Enter selects a source or previews a target. Tab to Roll dice to attack. E ends your turn.'
     );
     expect(group().classList.contains('sr-only')).toBe(true);
+  });
+
+  it('blocks held activation keys while keeping native presses and arrow repeats', () => {
+    renderBoard({ selectedFrom: 1, selectedTo: 2, attackPreview: { from: 1, to: 2 } });
+    const keydown = (key, repeat) => {
+      const event = new KeyboardEvent('keydown', { key, repeat, bubbles: true, cancelable: true });
+      button(2).dispatchEvent(event);
+      return event.defaultPrevented;
+    };
+    for (const key of ['Enter', ' ']) {
+      expect(keydown(key, false)).toBe(false);
+      expect(keydown(key, true)).toBe(true);
+    }
+    expect(keydown('ArrowRight', true)).toBe(false);
   });
 
   it('renders one button per live territory, in ascending id', () => {
@@ -264,6 +278,66 @@ describe('BoardFocus — the board state in the name', () => {
    * concerned (`owner !== currentPlayer`) — and the name still says nothing
    * about it.
    */
+  it('keeps other legal targets available and moves the single Tab stop with the preview', () => {
+    const board = makeBoard();
+    board.areas[1].neighborAreaIds.push(4);
+    board.areas[4].neighborAreaIds.push(1);
+    const { store, onSelect } = renderBoard({ gameState: board, selectedFrom: 1 });
+    // A legal neighbor may never be the closest to any of the arrow
+    // directions. Both choices are also reachable by Tab.
+    expect(button(2).tabIndex).toBe(0);
+    expect(button(4).tabIndex).toBe(0);
+    const target = button(2);
+    target.focus();
+
+    act(() => store.setState({ selectedTo: 2, attackPreview: { from: 1, to: 2 } }));
+    expect(document.activeElement).toBe(target);
+    expect(buttons().filter(b => b.tabIndex === 0)).toEqual([target]);
+    expect(target.textContent).toBe('Territory 2, owned by Blitz, 2 dice, selected target');
+    expect(button(4).textContent).toContain('valid target');
+
+    act(() => button(4).click());
+    expect(onSelect).toHaveBeenCalledWith(4);
+    act(() => store.setState({ selectedTo: 4, attackPreview: { from: 1, to: 4 } }));
+    expect(buttons().filter(b => b.tabIndex === 0)).toEqual([button(4)]);
+    expect(button(4).textContent).toContain('selected target');
+    expect(target.textContent).toBe('Territory 2, owned by Blitz, 2 dice, valid target');
+
+    act(() => store.setState({ selectedFrom: null, selectedTo: null, attackPreview: null }));
+    expect(buttons().filter(b => b.tabIndex === 0)).toEqual([
+      button(1),
+      button(3),
+      button(5),
+      button(6),
+    ]);
+    expect(document.activeElement).toBe(target);
+  });
+
+  it('names connected lands and suspends activation while inspecting the largest group', () => {
+    const { store, onSelect } = renderBoard({
+      selectedFrom: 1,
+      selectedTo: 2,
+      attackPreview: { from: 1, to: 2 },
+      supplyGroup: { ids: [1, 3], links: [[1, 3]] },
+    });
+    expect(group().getAttribute('aria-label')).toContain('Escape returns to play');
+    expect(button(1).textContent).toBe(
+      'Territory 1, yours, 3 dice, in your largest connected group'
+    );
+    expect(button(3).textContent).toContain('in your largest connected group');
+    expect(button(2).textContent).toBe('Territory 2, owned by Blitz, 2 dice');
+    expect(buttons().every(b => b.getAttribute('aria-disabled') === 'true')).toBe(true);
+    act(() => button(2).click());
+    expect(onSelect).not.toHaveBeenCalled();
+
+    act(() => store.setState({ supplyGroup: null }));
+    expect(button(2).hasAttribute('aria-disabled')).toBe(false);
+    expect(button(2).textContent).toContain('selected target');
+    expect(button(2).tabIndex).toBe(0);
+    act(() => button(2).click());
+    expect(onSelect).toHaveBeenCalledWith(2);
+  });
+
   it('leaves an unowned territory bare, even where the move list calls it a target', () => {
     const board = makeBoard();
     board.areas[1] = { ...board.areas[1], neighborAreaIds: [2, 3, 4, 5] };
@@ -275,24 +349,20 @@ describe('BoardFocus — the board state in the name', () => {
     expect(button(2).textContent).toBe('Territory 2, owned by Blitz, 2 dice, valid target');
   });
 
-  /*
-   * Keyed on the selection, not on `awaitingInput`: the selection is what
-   * changed the board's meaning. awaitingInput is nulled for the whole battle
-   * animation while selectedFrom stands, and a name that flipped back to source
-   * mode there would be one more rewrite per attack — on the write that opens
-   * executeAttack, a render this component otherwise sits out, mid-animation and
-   * under a parked focus.
-   */
-  it('still reads as a target board while the dice are rolling', () => {
-    renderBoard({
+  it('names the two sides during the roll and suspends further target activation', () => {
+    const { onSelect } = renderBoard({
       gameState: makeBoard(),
       selectedFrom: 1,
+      selectedTo: 2,
       awaitingInput: null,
       animationPhase: 'battle',
     });
-
-    expect(button(1).textContent).toBe('Territory 1, yours, 3 dice, selected');
-    expect(button(2).textContent).toBe('Territory 2, owned by Blitz, 2 dice, valid target');
+    expect(button(1).textContent).toBe('Territory 1, yours, 3 dice, attacking');
+    expect(button(2).textContent).toBe('Territory 2, owned by Blitz, 2 dice, defending');
+    expect(button(3).textContent).toBe('Territory 3, yours, 1 die');
+    expect(button(2).getAttribute('aria-disabled')).toBe('true');
+    act(() => button(2).click());
+    expect(onSelect).not.toHaveBeenCalled();
   });
 
   /*

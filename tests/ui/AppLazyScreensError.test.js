@@ -5,7 +5,7 @@
  * When a code-split screen chunk (Arena/Tournament, issue #51) fails to fetch — a deploy
  * rotating chunk hashes, or a persistent network failure — preact's `lazy` caches the
  * rejection, and the ErrorBoundary must surface a *reload* affordance (not the useless
- * "Try Again", which would re-throw the cached error forever).
+ * "Try again", which would re-throw the cached error forever).
  *
  * `vi.mock` is hoisted + file-scoped, so mocking ArenaScreen to throw lives in its own file
  * rather than breaking the happy-path Arena render in AppLazyScreens.test.js.
@@ -68,8 +68,8 @@ describe('App lazy-screen chunk-load failure', () => {
     expect(container.textContent).toContain('Loading');
 
     await awaitReload();
-    expect(container.textContent).toContain('reload');
-    expect(container.textContent).not.toContain('Try Again');
+    expect(container.textContent).toContain('Reload');
+    expect(container.textContent).not.toContain('Try again');
   });
 
   it('keeps the mode rail alive through the crash — the user can still navigate away', async () => {
@@ -90,6 +90,6 @@ describe('App lazy-screen chunk-load failure', () => {
       store.setState({ screen: 'title' });
     });
     expect(reloadBtn()).toBeUndefined();
-    expect(container.textContent).toContain('START');
+    expect(container.textContent).toContain('Preview map');
   });
 });

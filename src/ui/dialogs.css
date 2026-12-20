@@ -1,0 +1,305 @@
+/* Settings stays anchored to its trigger, wherever the screen places it. */
+.tt-settings {
+  position: relative;
+  order: 1;
+  z-index: 1000;
+  pointer-events: auto;
+}
+.dw-set-die {
+  display: flex;
+  align-items: center;
+  padding: 0;
+  cursor: pointer;
+  touch-action: manipulation;
+}
+.dw-set-panel {
+  position: absolute;
+  top: calc(100% + 8px);
+  right: 0;
+  width: min(364px, 92vw);
+  max-height: calc(var(--dw-visible-height, 100dvh) - max(76px, 5em));
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 14px 15px 6px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scroll-padding-block: 8px;
+  transform-origin: top right;
+  border: 1px solid var(--ui-table-rim);
+  border-radius: 18px;
+  background: var(--ui-table-base);
+  color: var(--ui-text);
+  box-shadow: var(--lift);
+  text-align: left;
+}
+.dw-set-heading {
+  font: 400 22px var(--display);
+}
+.dw-set-group {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) min(57%, 188px);
+  align-items: center;
+  gap: 10px;
+}
+.dw-set-label {
+  color: var(--sub);
+  font: 850 14px / 1.22 var(--copy);
+  text-wrap: balance;
+}
+.dw-rules-eyebrow {
+  margin-bottom: 4px;
+  text-transform: uppercase;
+  font: 900 11px var(--copy);
+  letter-spacing: 0.06em;
+  color: var(--sub);
+}
+.dw-set-row {
+  display: flex;
+  gap: 4px;
+}
+.dw-set-opt {
+  flex: 1;
+  min-width: 0;
+  min-height: 44px;
+  border: 0;
+  background: color-mix(in srgb, var(--ui-text) 6%, transparent);
+  color: var(--ui-text);
+  border-radius: 8px;
+  padding: 0.32em 0.25em;
+  font: 850 14px var(--copy);
+  cursor: pointer;
+  touch-action: manipulation;
+}
+.dw-set-opt[aria-pressed='true'] {
+  background: color-mix(in srgb, var(--lilac) 13%, transparent);
+  box-shadow: inset 0 0 0 1.5px var(--lilac);
+  color: var(--lilac);
+}
+.dw-set-row:has(> :nth-child(3):last-child) .dw-set-opt:first-child {
+  flex: 1.55;
+}
+.dw-set-styles {
+  grid-template-columns: minmax(0, 1fr);
+  gap: 5px;
+  padding-block: 4px;
+}
+.dw-set-styles .dw-set-opt {
+  display: grid;
+  justify-items: center;
+  gap: 3px;
+  padding: 6px 0;
+  font-size: clamp(11px, 3.3vw, 13px);
+  white-space: nowrap;
+}
+.dw-set-styles .dw-set-opt > svg {
+  width: 32px;
+  height: 32px;
+}
+.dw-set-styles .tt-icon {
+  padding: 4px;
+}
+.dw-set-styles small {
+  color: var(--sub);
+  font: 700 12px / 1.35 var(--copy);
+  text-wrap: pretty;
+}
+@media (max-width: 384px) {
+  .dw-set-panel {
+    padding-inline: 12px;
+  }
+  .dw-set-label {
+    font-size: 13px;
+  }
+  .dw-set-group:has(button:nth-child(3)) {
+    grid-template-columns: 1fr;
+    gap: 4px;
+  }
+}
+.dw-set-footer {
+  border-top: 1px solid var(--line);
+}
+.dw-set-footer a {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 44px;
+  font: 800 14px var(--copy);
+  color: var(--sub);
+  text-underline-offset: 0.16em;
+}
+.dw-set-panel :is(button, a):focus-visible,
+.dw-rules-close:focus-visible {
+  outline: 3px solid var(--ui-text);
+  outline-offset: 2px;
+}
+@media (hover: hover) {
+  .dw-set-opt:hover,
+  .dw-rules-close:hover {
+    background: color-mix(in srgb, var(--lilac) 18%, transparent);
+  }
+  .dw-set-footer a:hover {
+    color: var(--ui-text);
+  }
+}
+
+/* Rules sits above the quit confirmation and gets first refusal on Escape. */
+.tt-modal {
+  position: fixed;
+  inset: 0 0 auto;
+  height: var(--dw-visible-height, 100dvh);
+  z-index: 1100;
+  display: grid;
+  place-items: center;
+  grid-template: minmax(0, 1fr) / minmax(0, 1fr);
+  padding: clamp(8px, 3vmin, 24px);
+  background: var(--ui-scrim);
+  backdrop-filter: blur(2px);
+  pointer-events: auto;
+}
+.tt-modal-rules {
+  z-index: 1200;
+}
+.tt-modal h2 {
+  font: 400 clamp(24px, 5vw, 30px) / 1.1 var(--display);
+}
+.tt-modal p,
+.tt-modal ul {
+  font: 680 15px/1.45 var(--copy);
+  color: var(--sub);
+}
+
+.dw-rules-card {
+  width: min(680px, 100%);
+  min-height: 0;
+  max-height: min(86vh, 100%);
+  display: flex;
+  flex-direction: column;
+  gap: clamp(6px, 1.5vh, 14px);
+  padding: clamp(10px, 2vmin, 18px) clamp(12px, 3vmin, 22px) clamp(14px, 2.4vmin, 24px);
+}
+.dw-rules-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.dw-rules-close {
+  display: grid;
+  place-items: center;
+  min-width: 44px;
+  min-height: 44px;
+  border-radius: 50%;
+  border: 1px solid var(--control);
+  background: color-mix(in srgb, var(--ui-text) 6%, transparent);
+  color: var(--ui-text);
+  font-size: 18px;
+  cursor: pointer;
+  touch-action: manipulation;
+}
+.dw-rules-scroll {
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  border-block: 1px solid var(--line);
+}
+.dw-rules-scroll:focus-visible {
+  outline: 2px solid var(--lilac);
+  outline-offset: 2px;
+  border-radius: 6px;
+}
+.dw-rules-sec {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  padding: 18px 8px;
+}
+.dw-rules-sec + .dw-rules-sec {
+  border-top: 1px solid var(--line);
+}
+.dw-rules-fig {
+  flex: 0 0 132px;
+}
+.dw-rules-fig svg {
+  display: block;
+  width: 100%;
+}
+.dw-rules-fig text {
+  font-family: var(--display);
+  font-weight: 400;
+}
+.dw-rules-eyebrow {
+  color: var(--lilac);
+}
+.dw-rules-sec h3 {
+  font: 400 21px/1.15 var(--display);
+  margin-bottom: 6px;
+}
+.dw-rules-sec ul {
+  padding-inline-start: 1.1em;
+}
+.dw-rules-sec li + li,
+.dw-rules-sec p + ul {
+  margin-top: 0.5em;
+}
+.dw-rules-sec li::marker {
+  color: var(--lilac);
+}
+.dw-rules-card > .tt-button {
+  flex: none;
+  align-self: center;
+  min-width: 8em;
+}
+@media (max-width: 520px) {
+  .dw-rules-sec {
+    flex-direction: column;
+    gap: 10px;
+    padding: 14px 8px;
+  }
+  .dw-rules-fig {
+    flex: none;
+    width: 132px;
+  }
+}
+
+.dw-quit-card {
+  width: min(400px, 100%);
+  max-height: 100%;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  text-align: center;
+  padding: clamp(16px, 4vmin, 28px);
+}
+.dw-quit-card p {
+  margin-block: 12px 22px;
+}
+.dw-quit-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+.dw-quit-actions .tt-button {
+  flex: auto;
+  padding-inline: 0.75em;
+}
+
+@media (max-height: 480px) {
+  .dw-rules-card {
+    max-height: 100%;
+  }
+  .dw-quit-card p {
+    margin-block: 6px 12px;
+  }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .tt-popup-anim {
+    animation: dw-dialog-open 0.16s ease-out;
+  }
+}
+@keyframes dw-dialog-open {
+  from {
+    opacity: 0;
+    transform: translateY(-5px) scale(0.98);
+  }
+}

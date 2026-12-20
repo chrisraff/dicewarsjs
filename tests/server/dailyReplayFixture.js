@@ -175,6 +175,7 @@ export async function playDailyGame({
         if (move) {
           controller.handleTerritoryClick(move.from);
           controller.handleTerritoryClick(move.to);
+          controller.confirmAttack();
         } else {
           controller.endHumanTurn();
         }

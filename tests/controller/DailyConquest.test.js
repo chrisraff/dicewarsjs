@@ -66,12 +66,17 @@ function setup(overrides) {
   return { store, renderer, controller };
 }
 
-/** Play one human attack through the controller's own two-click path. */
+/** Play one human attack through the preview and roll controls. */
 async function humanAttack(store, controller) {
-  const move = getValidMoves(store.getState().gameState)[0];
+  const { gameState, matchJournal } = store.getState();
+  const move = getValidMoves(gameState)[0];
   expect(move).toBeDefined();
   controller.handleTerritoryClick(move.from);
   controller.handleTerritoryClick(move.to);
+  expect(store.getState().attackPreview).toMatchObject(move);
+  expect(store.getState().gameState).toBe(gameState);
+  expect(store.getState().matchJournal).toBe(matchJournal);
+  controller.confirmAttack();
   await vi.advanceTimersByTimeAsync(1);
   return move;
 }
@@ -143,6 +148,7 @@ describe('Daily Conquest controller with the real engine', () => {
     });
     controller.handleTerritoryClick(from);
     controller.handleTerritoryClick(to);
+    controller.confirmAttack();
     await vi.advanceTimersByTimeAsync(1);
   }
 
@@ -336,6 +342,7 @@ describe('Daily Conquest controller with the real engine', () => {
     });
     controller.handleTerritoryClick(from);
     controller.handleTerritoryClick(to);
+    controller.confirmAttack();
     await vi.advanceTimersByTimeAsync(1);
     expect(store.getState()).toMatchObject({
       screen: 'gameOver',
@@ -441,6 +448,7 @@ describe('Daily Conquest controller with the real engine', () => {
     });
     controller.handleTerritoryClick(from);
     controller.handleTerritoryClick(to);
+    controller.confirmAttack();
     await vi.advanceTimersByTimeAsync(1);
     expect(store.getState()).toMatchObject({
       screen: 'gameOver',
@@ -489,6 +497,7 @@ describe('Daily Conquest controller with the real engine', () => {
       });
       controller.handleTerritoryClick(from);
       controller.handleTerritoryClick(to);
+      controller.confirmAttack();
       await vi.advanceTimersByTimeAsync(1);
     };
 

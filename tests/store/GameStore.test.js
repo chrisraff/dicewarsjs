@@ -9,6 +9,8 @@ describe('GameStore', () => {
     const store = createGameStore();
     const s = store.getState();
     expect(s.screen).toBe('title');
+    expect(s.attackPreview).toBeNull();
+    expect(s.supplyGroup).toBeNull();
     expect(s.gameState).toBeNull();
     expect(s.humanPlayerIndex).toBe(0);
     expect(s.aiSpeed).toBe(1);

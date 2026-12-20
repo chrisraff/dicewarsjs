@@ -21,7 +21,9 @@ import { createReplayFromState } from '../arena/replayFormat.js';
 import { getCommunityBotList, loadCommunityBot } from '../arena/communityBots.js';
 import { adaptModernBot } from '../arena/modernBotAdapter.js';
 import { HUMAN_PLAYER_NAME, playerName } from '../store/GameStore.js';
+import { ATTRACT_SCREENS } from './TitleAttractMode.js';
 import { resolveMapSize, luckToHandicap, resolveLuck } from '../utils/config.js';
+import { getAttackPreview, getLargestGroup } from '../game/attackPreview.js';
 import { createDailyChallenge } from '../game/dailyChallenge.js';
 import { createMatchJournal, recordMatchStep, finishMatchJournal } from '../game/matchJournal.js';
 import {
@@ -35,6 +37,13 @@ import { leaderboardError, normalizeName, submitDailyResult } from '../game/dail
 /** Prefix marking a per-slot assignment id as a curated community bot. */
 const COMMUNITY_PREFIX = 'community:';
 
+const EMPTY_SELECTION = {
+  selectedFrom: null,
+  selectedTo: null,
+  attackPreview: null,
+  supplyGroup: null,
+};
+
 /**
  * The per-match state that must not survive a route back to the title.
  *
@@ -42,11 +51,13 @@ const COMMUNITY_PREFIX = 'community:';
  * failure exits — the daily recipe bail, startNewGame's luck bail and start
  * catch, rejectMap's two bounces, and endTurn's engine-error bounce. Each was
  * already clearing the state it happened to know about; this is the daily half
- * of the same rule, kept in one object so an eighth route (or a fifth field)
+ * of the same rule, kept in one object so an eighth route (or another field)
  * cannot leave a finished daily's identity, its result card, or a dead-end
  * notice sitting behind the title screen.
  */
 const ABANDONED_MATCH_STATE = {
+  ...EMPTY_SELECTION,
+  awaitingInput: null,
   dailyChallenge: null,
   dailyResult: null,
   matchJournal: null,
@@ -116,18 +127,22 @@ function displayNameFor(aiId) {
  * @param {Object} store - GameStore instance from createGameStore()
  * @param {import('../renderer/GameRenderer.js').GameRenderer | null} renderer
  * @param {Object | null} soundManager - Optional sound manager
- * @param {Object | null} [preferencesManager] - Optional PreferencesManager for reduced-motion
+ * @param {Object | null} [preferencesManager] - Optional PreferencesManager for motion and board controls
  * @returns {Object} GameController public API
  */
 export function createGameController(store, renderer, soundManager, preferencesManager) {
+  // An offer belongs to exactly one immutable engine state, even if the same
+  // move is legal on a later board. Discarding it releases the board as well.
+  const previewBoards = new WeakMap();
   /** @type {(Function | null)[]} AI functions per player index (null = human) */
   let aiFunctions = [];
-  /** @type {boolean} True while an AI turn is running */
-  let aiRunning = false;
-  /** @type {boolean} True when the controller should stop the current AI loop */
-  let aiAborted = false;
+  /** @type {number | null} Game start that owns the active AI turn. */
+  let aiTurnStartId = null;
   /** @type {import('../engine/types.js').GameState | null} Last state drawn by the replay viewer */
   let replayRenderedState = null;
+  // Every replay frame opened from game over sets this, since it draws over
+  // the live board. Keep it until a full draw of that board succeeds.
+  let liveBoardNeedsRedraw = false;
   /**
    * @type {ReturnType<typeof setTimeout> | null} Pending "start the next turn"
    * timer scheduled by endTurn. Held so leaving the game can cancel it: a
@@ -323,8 +338,8 @@ export function createGameController(store, renderer, soundManager, preferencesM
    *   so both entrances into a live game start the turn the same way.
    */
   async function startNewGame(config, challenge = null, { skipPreview = false } = {}) {
+    liveBoardNeedsRedraw = false;
     const startId = ++gameStartId;
-    aiAborted = true; // abort any running AI turn
     clearNextTurnTimer();
     /*
      * The banner and the load warnings belong to the start that is beginning
@@ -341,25 +356,12 @@ export function createGameController(store, renderer, soundManager, preferencesM
      * names while its replacement loads, or the winner would briefly become
      * "Player 2" and the live region would announce that changed identity.
      */
-    store.setState({ error: null, aiLoadWarnings: [] });
+    const replacingSelection = store.getState().selectedFrom != null;
+    store.setState({ error: null, aiLoadWarnings: [], ...EMPTY_SELECTION, awaitingInput: null });
+    if (replacingSelection) renderer?.hexGrid?.clearSelectionHighlights();
 
-    /*
-     * No renderer at all, or one whose init() failed — two shapes of the same
-     * "there is no board" (#211 follow-up 14). main.jsx assigns gameRenderer
-     * before awaiting init(), and GameRenderer.init destroys and rethrows on
-     * failure, so the failed object stays wired up with `initialized === false`
-     * and no usable hex grid — null, or already destroyed by init()'s own
-     * cleanup, which tears the grid down without nulling the reference.
-     * Checking only `!renderer` let START carry that object all the way to the
-     * playing screen: drawMap() no-ops with a warn, the board is blank, and the
-     * first Tab hands that grid to KeyboardController's
-     * `renderer.hexGrid.setFocusHighlight` — a throw in the common shape, where
-     * it is still the constructor's null — after the `error: null` above had
-     * already wiped the WebGL banner main.jsx put up. TitleAttractMode tests the
-     * same pair before it starts its decorative game; this is the seam that
-     * closes the hole for the real one, which is where it belongs — a guard at
-     * each mid-game hexGrid call would only have moved the failure.
-     */
+    // A failed graphics initialization leaves the title usable. Keep Preview map
+    // from transitioning to a blank, unfocusable board in that case.
     if (!renderer || !renderer.initialized) {
       store.setState({ error: 'Cannot start game: graphics engine not available.' });
       return;
@@ -401,7 +403,7 @@ export function createGameController(store, renderer, soundManager, preferencesM
     const humanPlayerIndex = spectator ? null : 0;
     /*
      * luckToHandicap throws on a rung that isn't on the ladder. That has to land
-     * on the store's error path like every other start failure: START discards
+     * on the store's error path like every other start failure. Preview map discards
      * this promise, so an escaping rejection would read as a dead button (and the
      * `error: null` reset above would already have wiped any visible banner).
      * Bailing here also keeps the bad rung out of store.config — the setState
@@ -484,8 +486,7 @@ export function createGameController(store, renderer, soundManager, preferencesM
       store.setState({
         gameState,
         screen: 'mapPreview',
-        selectedFrom: null,
-        selectedTo: null,
+        ...EMPTY_SELECTION,
         battleResult: null,
         animationPhase: 'idle',
         awaitingInput: null,
@@ -537,8 +538,7 @@ export function createGameController(store, renderer, soundManager, preferencesM
        * game must not still be flagged open on the title screen, and the lineup
        * goes with the game it named (goToTitle empties it too), the setState
        * that would have replaced it wholesale being the one that just threw.
-       * A failed retry can leave a finished game's names here. aiAborted and
-       * the next-turn timer were already dealt with on the way in.
+       * The new start id and cleared timer already retired the previous turn.
        */
       store.setState({
         screen: 'title',
@@ -708,6 +708,7 @@ export function createGameController(store, renderer, soundManager, preferencesM
     if (lastGameSetup) lastGameSetup = { ...lastGameSetup, seed: gameState.config?.seed };
     store.setState({
       gameState,
+      ...EMPTY_SELECTION,
       matchJournal: createMatchJournal(gameState, storeState.humanPlayerIndex),
     });
     if (renderer) {
@@ -718,25 +719,19 @@ export function createGameController(store, renderer, soundManager, preferencesM
   /**
    * Go back to the title screen, abandoning any game in progress (#181).
    *
-   * Everything the running game *drives* has to stop here, or it surfaces on
-   * the title screen a moment later: the AI loop (aiAborted, checked after
-   * every await), the pending next-turn timer, and the dice animation still
-   * rolling on the canvas. The board's own selection highlight goes with them —
-   * drawMap() doesn't clear highlights, so a stale gold outline would sit over
-   * the attract-mode board. `currentReplay` is dropped with the rest — an
-   * abandoned game is not a result worth reviewing, and nothing counts it.
+   * Invalidate pending AI work, cancel the next turn and roll, and clear
+   * highlights before another screen reuses the canvas. An abandoned game
+   * leaves no replay or scored result.
    *
-   * Two cosmetic animations are *not* stopped, because neither exposes a
-   * handle to stop it with: the end-of-turn reinforcement flash and the win
-   * celebration fade both run their ~1s out over the attract board. What
-   * matters is that neither can act on the abandoned game afterwards — endTurn
-   * and triggerGameOver both bail on the screen change once their await
-   * returns.
+   * The title suspends Pixi drawing. Reinforcement and celebration callbacks
+   * can still finish on the ticker. Their callers check the screen again
+   * after awaiting them.
    */
   function goToTitle() {
     gameStartId++;
-    aiAborted = true;
     clearNextTurnTimer();
+    replayRenderedState = null;
+    liveBoardNeedsRedraw = false;
     /*
      * Commit the navigation before touching the renderer: a throw out of a
      * renderer call would otherwise leave the store on 'playing' with the
@@ -745,12 +740,10 @@ export function createGameController(store, renderer, soundManager, preferencesM
      */
     store.setState({
       screen: 'title',
+      error: null,
       gameState: null,
-      selectedFrom: null,
-      selectedTo: null,
       battleResult: null,
       animationPhase: 'idle',
-      awaitingInput: null,
       focusedAreaId: null,
       candidateAreas: null,
       currentReplay: null,
@@ -810,26 +803,25 @@ export function createGameController(store, renderer, soundManager, preferencesM
 
   function goToArena() {
     gameStartId++;
-    aiAborted = true;
     store.setState({ screen: 'arena' });
   }
 
   function goToTournament() {
     gameStartId++;
-    aiAborted = true;
     store.setState({ screen: 'tournament' });
   }
 
   function goToOnlineLeaderboard() {
     gameStartId++;
-    aiAborted = true;
     store.setState({ screen: 'onlineLeaderboard' });
   }
 
   function goToReplay(replay) {
     gameStartId++;
-    aiAborted = true;
-    store.setState({ screen: 'replay', currentReplay: replay });
+    replayRenderedState = null;
+    const { screen } = store.getState();
+    const replayOrigin = ATTRACT_SCREENS.includes(screen) ? screen : null;
+    store.setState({ screen: 'replay', currentReplay: replay, replayOrigin });
   }
 
   /**
@@ -840,7 +832,7 @@ export function createGameController(store, renderer, soundManager, preferencesM
   function startTurn() {
     const state = store.getState().gameState;
     if (!state || state.phase === GAME_PHASES.GAME_OVER) {
-      store.setState({ screen: 'gameOver' });
+      store.setState({ screen: 'gameOver', ...EMPTY_SELECTION, awaitingInput: null });
       return;
     }
 
@@ -863,24 +855,28 @@ export function createGameController(store, renderer, soundManager, preferencesM
    * @param {number} playerId
    */
   async function runAITurn(playerId) {
-    if (aiRunning) return;
-    aiRunning = true;
-    aiAborted = false;
-
-    const aiFunc = aiFunctions[playerId];
-    if (!aiFunc) {
-      // No AI function — just end turn
-      endTurn();
-      aiRunning = false;
-      return;
+    const startId = gameStartId;
+    if (aiTurnStartId === startId) return;
+    aiTurnStartId = startId;
+    try {
+      await playAITurn(playerId, startId);
+    } finally {
+      // A previous match can finish a celebration while the next match is
+      // already rolling. Only the owner can release the current turn.
+      if (aiTurnStartId === startId) aiTurnStartId = null;
     }
+  }
+
+  async function playAITurn(playerId, startId) {
+    const aiFunc = aiFunctions[playerId];
+    if (!aiFunc) return endTurn();
 
     let state = store.getState().gameState;
     let invalidCount = 0;
     const maxMoves = 100;
 
     for (let i = 0; i < maxMoves; i++) {
-      if (aiAborted) break;
+      if (startId !== gameStartId) return;
       if (!state || state.phase === GAME_PHASES.GAME_OVER) break;
 
       // Get one move from the AI
@@ -940,52 +936,36 @@ export function createGameController(store, renderer, soundManager, preferencesM
         gameState: state,
         matchJournal: stepJournal(prevState, state),
         battleResult: battleResult
-          ? { ...battleResult, attacker: atkOwner, defender: defOwner }
+          ? { ...battleResult, attacker: atkOwner, defender: defOwner, before: prevState }
           : null,
         animationPhase: 'battle',
         selectedFrom: move.from,
         selectedTo: move.to,
       });
 
-      // Update renderer
-      if (renderer) {
-        renderer.update(prevState, state);
-      }
+      // Mark the two hands while their dice are still on the board.
+      renderer?.hexGrid?.setHighlight('from', move.from);
+      renderer?.hexGrid?.setHighlight('to', move.to);
 
       // Play battle animation or brief delay
       const speed = getEffectiveSpeed();
       if (renderer && renderer.battle && battleResult) {
-        await renderer.battle.play(battleResult, atkOwner, defOwner, { speed });
+        await renderer.battle.play(battleResult, atkOwner, defOwner, {
+          speed,
+          reducedMotion: isReducedMotion(),
+        });
       } else {
         await delay(300 / speed);
       }
 
-      /*
-       * The player may have quit while that animation played (#181): the loop's
-       * top-of-iteration abort check is too late — the rest of this iteration
-       * would write battle state, sound and particles onto the title screen
-       * and, if that attack eliminated the human, hand off to triggerGameOver()
-       * at the elimination check below.
-       */
-      if (aiAborted) {
-        // Leave no half-played attack behind, whichever navigation aborted us.
-        store.setState({
-          battleResult: null,
-          animationPhase: 'idle',
-          selectedFrom: null,
-          selectedTo: null,
-        });
-        /*
-         * clearSelectionHighlights() here is uniformity, not a behavioural
-         * requirement: every route that sets aiAborted — goToTitle, startNewGame,
-         * startSpectate, the end-turn error bounce — takes the ring down itself,
-         * paired with its own store write, so there is never a ring left for this
-         * cleanup to deal with (#211).
-         */
-        if (renderer) renderer.hexGrid.clearSelectionHighlights();
-        aiRunning = false;
+      if (!stillPlaying(state, startId)) {
+        // The quit screen can still have this roll's outlines. A replacement
+        // match owns its own canvas and input state, so never clear either.
+        if (!store.getState().gameState) renderer?.hexGrid?.clearSelectionHighlights();
         return;
       }
+
+      renderer?.update(prevState, state);
 
       // Sound effects (after animation)
       if (soundManager && battleResult) {
@@ -1015,8 +995,7 @@ export function createGameController(store, renderer, soundManager, preferencesM
       store.setState({
         battleResult: null,
         animationPhase: 'idle',
-        selectedFrom: null,
-        selectedTo: null,
+        ...EMPTY_SELECTION,
       });
 
       if (renderer) {
@@ -1030,136 +1009,58 @@ export function createGameController(store, renderer, soundManager, preferencesM
         state.players[humanIdx]?.eliminated === true &&
         state.phase !== GAME_PHASES.GAME_OVER
       ) {
-        await triggerGameOver(state);
-        aiRunning = false;
-        return;
+        return triggerGameOver(state);
       }
 
       // Check if game is over
       if (state.phase === GAME_PHASES.GAME_OVER) break;
     }
 
-    /*
-     * Belt and braces: a quit that lands while the loop is awaiting is caught by
-     * the in-loop check above (which returns), and nothing yields between there
-     * and the top of the next iteration — so this is only reachable if something
-     * flips the flag synchronously mid-iteration. Kept so the loop can never
-     * fall through to endTurn()/triggerGameOver() after a quit (#181).
-     */
-    if (aiAborted) {
-      aiRunning = false;
-      return;
-    }
-
-    if (state && state.phase !== GAME_PHASES.GAME_OVER) {
-      await endTurn();
-    } else if (state && state.phase === GAME_PHASES.GAME_OVER) {
-      await triggerGameOver(state);
-    }
-
-    aiRunning = false;
+    if (startId !== gameStartId || !state) return;
+    if (state.phase === GAME_PHASES.GAME_OVER) return triggerGameOver(state);
+    return endTurn();
   }
 
-  /**
-   * Can this territory start an attack at all — 2+ dice AND a live enemy next
-   * door?
-   *
-   * Asked of the engine's own getValidMoves rather than re-derived here, so the
-   * click, the board hints and the territory buttons' spoken names are three
-   * readings of one rule and cannot drift from each other or from what
-   * applyAction will accept (#204). The hint set (`store.candidateAreas`) is the
-   * wrong source for it: that is null whenever the boardHints preference is off,
-   * and the rule holds whether or not the player can see it.
-   *
-   * @param {Object} state - Engine game state
-   * @param {number} areaId
-   * @returns {boolean}
-   */
-  function canAttackFrom(state, areaId) {
-    return getValidMoves(state).some(m => m.from === areaId);
+  // Read the manager directly so a change takes effect even before main.jsx
+  // updates the store's mirror. Both board options default to on.
+  function boardOptionEnabled(storeState, key) {
+    const value = preferencesManager ? preferencesManager.get(key) : storeState.preferences?.[key];
+    return value !== 'off';
   }
 
-  /**
-   * Territories the board hints should be outlining for the human right now, or
-   * null when no hint applies.
-   *
-   * Derived from the engine's own `getValidMoves`, so what the board offers and
-   * what the rules allow can't drift apart: while awaiting `selectFrom` it is
-   * every territory that could start an attack (2+ dice AND an enemy neighbor);
-   * while awaiting `selectTo` it is the enemies the chosen territory can
-   * actually reach.
-   *
-   * @param {Object} storeState - Current store state
-   * @returns {number[] | null}
-   */
-  function computeCandidateAreas(storeState) {
-    const state = storeState.gameState;
-    if (!state) return null;
-    // No hints for a spectator (nobody is playing), or with the pref off.
-    if (storeState.humanPlayerIndex === null) return null;
-    /*
-     * The preferences manager is the source of truth, exactly as isReducedMotion
-     * treats it; the store's copy is a mirror kept in sync by a main.jsx
-     * subscriber, so reading it here would quietly depend on that subscriber
-     * running first. Falls back to the mirror when no manager was supplied.
-     */
-    const hints = preferencesManager
-      ? preferencesManager.get('boardHints')
-      : (storeState.preferences?.boardHints ?? 'on');
-    if (hints === 'off') return null;
-    // Nor on an AI's turn.
-    if (state.turnOrder[state.currentPlayerIndex] !== storeState.humanPlayerIndex) return null;
+  /** Get the visible hints from this turn's legal moves, or null when hidden. */
+  function computeCandidateAreas(storeState, moves) {
+    if (!moves || storeState.supplyGroup || !boardOptionEnabled(storeState, 'boardHints'))
+      return null;
 
     if (storeState.awaitingInput === 'selectFrom') {
-      return [...new Set(getValidMoves(state).map(m => m.from))];
+      return [...new Set(moves.map(m => m.from))];
     }
     if (storeState.awaitingInput === 'selectTo' && storeState.selectedFrom != null) {
-      return getValidMoves(state)
-        .filter(m => m.from === storeState.selectedFrom)
-        .map(m => m.to);
+      return moves.filter(m => m.from === storeState.selectedFrom).map(m => m.to);
     }
-    // awaitingInput is null while an animation owns the board — nothing to offer.
     return null;
   }
 
   /**
-   * The dead end: it is the human's turn, the game is waiting on them, and the
-   * engine offers no legal attack at all — every territory they own is either
-   * down to one die or has no live enemy beside it. Ending the turn is the only
-   * move left, and nothing on the board says so.
+   * Single writer of the board hints. Run after clearing the selection layer,
+   * which also clears the hints. Source selection can reuse the list it just
+   * checked. A fresh query everywhere else keeps hints and legality in sync.
    *
-   * Computed at the hint seam but NOT gated on the `boardHints` preference,
-   * unlike `computeCandidateAreas`: hints are an aid a confident player can
-   * switch off, while this is the difference between a turn worth thinking
-   * about and a turn that cannot be spent. A player who turned the hints off
-   * still has to be told the game is waiting on them.
-   *
-   * @param {Object} storeState - Current store state
-   * @returns {boolean}
+   * The no-moves prompt uses that same list even when hints are hidden. A
+   * player with hints turned off still needs to know when a turn is spent.
    */
-  function computeNoValidMoves(storeState) {
-    const state = storeState.gameState;
-    if (!state) return false;
-    // Nobody is playing (spectator), or the board isn't waiting on input.
-    if (storeState.humanPlayerIndex === null || storeState.awaitingInput === null) return false;
-    if (state.turnOrder[state.currentPlayerIndex] !== storeState.humanPlayerIndex) return false;
-    return getValidMoves(state).length === 0;
-  }
-
-  /**
-   * The single seam between the game state and the board hints: recompute the
-   * candidate set, publish it to the store (for observers — none in the UI yet)
-   * and paint it (for the player). Idempotent — every caller just calls it after
-   * whatever it changed, rather than each working out what the board should
-   * show.
-   *
-   * Call it AFTER any `clearSelectionHighlights()` (or `clearHighlights()`),
-   * which deliberately wipes this layer along with the selection.
-   */
-  function refreshCandidateHighlights() {
+  function refreshCandidateHighlights(knownMoves) {
     const storeState = store.getState();
-    const candidates = computeCandidateAreas(storeState);
-    const noValidMoves = computeNoValidMoves(storeState);
+    const { gameState, humanPlayerIndex, awaitingInput } = storeState;
+    const humanChoosing =
+      gameState &&
+      humanPlayerIndex != null &&
+      awaitingInput != null &&
+      gameState.turnOrder[gameState.currentPlayerIndex] === humanPlayerIndex;
+    const moves = humanChoosing ? (knownMoves ?? getValidMoves(gameState)) : null;
+    const candidates = computeCandidateAreas(storeState, moves);
+    const noValidMoves = moves?.length === 0;
     /*
      * Skip the write when nothing was on offer and nothing is: every AI-turn
      * seam passes through here, and a null-over-null setState still notifies
@@ -1183,148 +1084,130 @@ export function createGameController(store, renderer, soundManager, preferencesM
   }
 
   /**
-   * Put the board back on offering sources: nothing selected, nothing
-   * half-made, the attack candidates up again.
-   *
-   * The owner of those three steps for the two paths that DROP a selection —
-   * the player changing their mind (`cancelSelection` below) and the engine
-   * refusing a move (`executeAttack`'s catch) — because a second copy is a
-   * second chance for the order to drift. (The post-attack seam runs the same
-   * order for a third reason and cannot share this: its store write has to
-   * carry `battleResult`/`animationPhase` in the same setState, and
-   * `awaitingInput` is null when the game just ended.) The store write names
-   * `selectedTo` too, though every path that reaches here already has it null
-   * (the post-attack seam clears it): the catch's own write did, and one body
-   * keeps one shape. The order is the point: the store goes back to selectFrom
-   * BEFORE the refresh, or the hints would be recomputed against a stale
-   * 'selectTo' and repaint the old source's reachable enemies; and the clear
-   * comes before the refresh, or it would wipe the hints the refresh just
-   * painted.
+   * Shared by board clicks and the actions in the preview. A click outside the
+   * settings dropdown still lands on the board as it closes (#211 item 8).
    */
+  function canUseBoard(s) {
+    const state = s.gameState;
+    return (
+      s.screen === 'playing' &&
+      state?.phase === GAME_PHASES.PLAYING &&
+      s.humanPlayerIndex != null &&
+      state.turnOrder[state.currentPlayerIndex] === s.humanPlayerIndex &&
+      (s.awaitingInput === 'selectFrom' || s.awaitingInput === 'selectTo') &&
+      s.animationPhase === 'idle' &&
+      !s.quitConfirmOpen &&
+      !s.rulesOpen
+    );
+  }
+
+  /** A roll, reinforcement or celebration can finish after the next game starts. */
+  function stillPlaying(state, startId) {
+    const current = store.getState();
+    return startId === gameStartId && current.screen === 'playing' && current.gameState === state;
+  }
+
+  /** Drop a cancelled or rejected attack, preserving the keyboard cursor. */
   function resetSelection() {
-    store.setState({ selectedFrom: null, selectedTo: null, awaitingInput: 'selectFrom' });
-    /*
-     * The selection and the keyboard's focus are different things, and only the
-     * selection was dropped — so this is clearSelectionHighlights(), which
-     * leaves the ring where DOM focus still is (#211 item 3).
-     */
-    if (renderer) renderer.hexGrid.clearSelectionHighlights();
-    // ...which takes the board hints down with it, and this is a return to
-    // selectFrom, so the attack candidates have to be painted again.
+    store.setState({ ...EMPTY_SELECTION, awaitingInput: 'selectFrom' });
+    renderer?.hexGrid?.clearSelectionHighlights();
+    // Clear first, since the selection clear also takes the hints down.
     refreshCandidateHighlights();
   }
 
   /**
-   * Drop a half-made attack: back to picking a source, the selection off the
-   * board, the attack candidates back up.
-   *
-   * The owner of the PLAYER-facing cancel, because two inputs run it — Escape
-   * (KeyboardController hands it straight here) and a click on water below
-   * (#211 follow-up 16). Everything it does to the board is `resetSelection`
-   * above, which `executeAttack`'s rejected-move catch shares rather than
-   * copying; that path cannot come through here, having already set
-   * `awaitingInput: null` — which is exactly what the guard below rejects.
-   *
-   * A mid-game call, both callers gated on the playing screen, so it assumes a
-   * drawn board the way every mid-game call does (see KeyboardController's
-   * header for the model).
-   *
-   * @returns {boolean} True when there was actually a selection to cancel —
-   *   which is KeyboardController's cue to claim the Escape (#181).
+   * Inspect reinforcements without spending the pending move. While the group
+   * is up it is the only board overlay apart from the keyboard cursor.
+   */
+  function toggleLargestGroup() {
+    const s = store.getState();
+    if (!canUseBoard(s)) return false;
+
+    if (s.supplyGroup) {
+      store.setState({ supplyGroup: null });
+      if (s.selectedFrom != null) renderer?.hexGrid?.setHighlight('from', s.selectedFrom);
+      if (s.selectedTo != null) renderer?.hexGrid?.setHighlight('to', s.selectedTo);
+    } else {
+      const group = getLargestGroup(s.gameState.areas, s.humanPlayerIndex);
+      if (!group.ids.length) return false;
+      renderer?.hexGrid?.clearSelectionHighlights();
+      store.setState({ supplyGroup: group });
+    }
+    refreshCandidateHighlights();
+    return true;
+  }
+
+  /**
+   * Escape, water and Clear dismiss the group first, then the whole attack.
+   * Return true only when Escape should be consumed before the quit dialog.
    */
   function cancelSelection() {
-    if (store.getState().awaitingInput !== 'selectTo') return false;
+    const s = store.getState();
+    if (!canUseBoard(s)) return false;
+    if (s.supplyGroup) return toggleLargestGroup();
+    if (s.awaitingInput !== 'selectTo') return false;
     resetSelection();
     return true;
   }
 
   /**
-   * Handle a click on the board during a human turn.
-   *
-   * @param {number} areaId - The clicked territory, or 0 for WATER: the hit test
-   *   found no territory under the pointer. Water cancels a half-made attack and
-   *   is otherwise a no-op.
+   * Choose a source, preview a target or confirm the current preview.
+   * @param {number} areaId - Territory under the pointer, or 0 for water.
    */
   function handleTerritoryClick(areaId) {
-    const storeState = store.getState();
-    const state = storeState.gameState;
-    if (!state || storeState.screen !== 'playing') return;
-    if (storeState.animationPhase !== 'idle') return;
-    // A modal over the board owns input while it is up (its scrim already eats
-    // the click; this keeps the contract true whatever the pointer layer does).
-    // The settings dropdown is deliberately not in this list: it has no scrim,
-    // and the canvas's pointerdown runs before its click-outside closes it, so
-    // a click both lands and closes it — only the keys stand down (#211 item 8).
-    if (storeState.quitConfirmOpen || storeState.rulesOpen) return;
-
-    const currentPlayerId = state.turnOrder[state.currentPlayerIndex];
-    if (currentPlayerId !== storeState.humanPlayerIndex) return;
-
-    /*
-     * Water, and the player is mid-attack: clicking off the board is a plain
-     * way to say "not that one after all", so it drops the selection rather
-     * than leaving it half-made until the next Escape (#211 follow-up 16).
-     * Deliberately below the gates rather than above them: cancelling is the
-     * player acting on their own turn, so it answers to the same four
-     * conditions a territory click does — not from a screen the game has left,
-     * not mid-animation, not from under a modal, not on an AI's turn. (The
-     * keyboard's own position is a separate layer and this does not touch it:
-     * the ring comes down because the browser blurs the board to `<body>`,
-     * which is the canvas handler's note to explain.)
-     */
     if (areaId === 0) {
       cancelSelection();
       return;
     }
 
+    const s = store.getState();
+    if (!canUseBoard(s) || s.supplyGroup) return;
+    const state = s.gameState;
     const area = state.areas[areaId];
     if (!area) return;
 
-    if (storeState.awaitingInput === 'selectFrom') {
-      // Select attack source
-      if (area.owner !== currentPlayerId) return;
-      if (!canAttackFrom(state, areaId)) return;
-
-      store.setState({ selectedFrom: areaId, awaitingInput: 'selectTo' });
-      if (renderer) {
-        renderer.hexGrid.clearSelectionHighlights();
-        renderer.hexGrid.setHighlight('from', areaId);
-      }
-      refreshCandidateHighlights();
-      if (soundManager) soundManager.play('click');
-    } else if (storeState.awaitingInput === 'selectTo') {
-      // If clicking own territory again, reselect
-      if (area.owner === currentPlayerId) {
-        if (!canAttackFrom(state, areaId)) return;
-        store.setState({ selectedFrom: areaId, awaitingInput: 'selectTo' });
-        if (renderer) {
-          renderer.hexGrid.clearSelectionHighlights();
-          renderer.hexGrid.setHighlight('from', areaId);
-        }
-        refreshCandidateHighlights();
-        if (soundManager) soundManager.play('click');
+    if (area.owner === s.humanPlayerIndex) {
+      // Both source and target legality come from the engine, even without hints.
+      const moves = getValidMoves(state);
+      if (!moves.some(move => move.from === areaId)) return;
+      store.setState({ ...EMPTY_SELECTION, selectedFrom: areaId, awaitingInput: 'selectTo' });
+      renderer?.hexGrid?.clearSelectionHighlights();
+      renderer?.hexGrid?.setHighlight('from', areaId);
+      refreshCandidateHighlights(moves);
+    } else {
+      if (s.awaitingInput !== 'selectTo') return;
+      if (areaId === s.selectedTo) {
+        if (boardOptionEnabled(s, 'rollOnReselect')) return confirmAttack();
         return;
       }
-
-      /*
-       * Validate attack target: the same rule as the source, one step on — the
-       * chosen source must have a move to this exact territory in the engine's
-       * list (#204). Adjacency alone would re-derive half the rule here and take
-       * the source's legality on trust from the earlier click; asking
-       * getValidMoves keeps the click, the hints and the territory buttons'
-       * names three readings of one list, with applyAction — whose throw lands
-       * in the catch in executeAttack — as the backstop rather than the first
-       * check.
-       */
-      const fromId = storeState.selectedFrom;
-      const isValidTarget = getValidMoves(state).some(m => m.from === fromId && m.to === areaId);
-      if (!isValidTarget) return;
-
-      if (soundManager) soundManager.play('click');
-
-      // Execute attack
-      executeAttack(fromId, areaId);
+      const preview = getAttackPreview(state, s.selectedFrom, areaId);
+      if (!preview) return;
+      previewBoards.set(preview, state);
+      store.setState({ selectedTo: areaId, attackPreview: preview });
+      renderer?.hexGrid?.setHighlight('to', areaId);
     }
+    soundManager?.play('click');
+  }
+
+  /** Roll only the move the player reviewed, on the board they reviewed it on. */
+  function confirmAttack() {
+    const s = store.getState();
+    const preview = s.attackPreview;
+    if (!preview || s.supplyGroup || s.settingsOpen || !canUseBoard(s)) return;
+    if (s.awaitingInput !== 'selectTo') return;
+
+    const { from, to } = preview;
+    if (
+      previewBoards.get(preview) !== s.gameState ||
+      s.selectedFrom !== from ||
+      s.selectedTo !== to ||
+      preview.attacker !== s.humanPlayerIndex ||
+      !getValidMoves(s.gameState).some(move => move.from === from && move.to === to)
+    ) {
+      resetSelection();
+      return;
+    }
+    return executeAttack(from, to);
   }
 
   /**
@@ -1333,8 +1216,9 @@ export function createGameController(store, renderer, soundManager, preferencesM
    * @param {number} toId
    */
   async function executeAttack(fromId, toId) {
-    // Block further input during animation
-    store.setState({ awaitingInput: null });
+    const startId = gameStartId;
+    // Spend the preview synchronously, before a second activation can roll.
+    store.setState({ awaitingInput: null, attackPreview: null });
     refreshCandidateHighlights(); // the offer is spent — take the candidates down
 
     const prevState = store.getState().gameState;
@@ -1382,22 +1266,21 @@ export function createGameController(store, renderer, soundManager, preferencesM
       gameState: nextState,
       matchJournal: stepJournal(prevState, nextState),
       battleResult: battleResult
-        ? { ...battleResult, attacker: atkOwner, defender: defOwner }
+        ? { ...battleResult, attacker: atkOwner, defender: defOwner, before: prevState }
         : null,
       animationPhase: 'battle',
       selectedTo: toId,
     });
 
-    if (renderer) {
-      renderer.hexGrid.setHighlight('to', toId);
-      renderer.update(prevState, nextState);
-    }
-
-    // Play battle animation or brief delay
+    // The AI speed control must not accelerate the human's own roll.
+    const speed = store.getState().preferences?.animationSpeed || 1;
     if (renderer && renderer.battle && battleResult) {
-      await renderer.battle.play(battleResult, atkOwner, defOwner);
+      await renderer.battle.play(battleResult, atkOwner, defOwner, {
+        speed,
+        reducedMotion: isReducedMotion(),
+      });
     } else {
-      await delay(400);
+      await delay(400 / speed);
     }
 
     /*
@@ -1405,7 +1288,10 @@ export function createGameController(store, renderer, soundManager, preferencesM
      * goToTitle() has already cleared the board state, so re-arming input (or
      * showing game over) here would fire on the title screen.
      */
-    if (store.getState().screen !== 'playing') return;
+    if (!stillPlaying(nextState, startId)) return;
+    // The roll was committed immediately. Only reveal the new ownership and
+    // dice once both hands have settled, and only on the board they belong to.
+    renderer?.update(prevState, nextState);
 
     if (soundManager && battleResult) {
       soundManager.play(battleResult.success ? 'success' : 'fail');
@@ -1433,8 +1319,7 @@ export function createGameController(store, renderer, soundManager, preferencesM
     store.setState({
       battleResult: null,
       animationPhase: 'idle',
-      selectedFrom: null,
-      selectedTo: null,
+      ...EMPTY_SELECTION,
       awaitingInput: isOver ? null : 'selectFrom',
     });
 
@@ -1592,6 +1477,7 @@ export function createGameController(store, renderer, soundManager, preferencesM
    * optionally play a celebration, then show the gameOver screen.
    */
   async function triggerGameOver(state, { drawReason = null } = {}) {
+    const startId = gameStartId;
     const humanIdx = store.getState().humanPlayerIndex;
     const humanEliminated =
       humanIdx !== null &&
@@ -1619,17 +1505,8 @@ export function createGameController(store, renderer, soundManager, preferencesM
         console.error('[GameController] Celebration animation failed:', err);
       }
     }
-    /*
-     * The celebration holds the playing screen for a full 1.5s, so QUIT/Escape
-     * are live throughout it (#181). Claiming the screen for a game the player
-     * has already walked away from would bounce them off the title screen — and
-     * restore the abandoned game's state behind it. The screen is the test to
-     * make, not `aiAborted`: that flag is only meaningful inside the AI loop —
-     * every navigation (startNewGame included) sets it and only runAITurn
-     * clears it, so on a human turn it holds a stale value (true until the
-     * first AI turn has run) and would suppress legitimate game overs.
-     */
-    if (store.getState().screen !== 'playing') return;
+    // A quit or restart during the celebration must never publish the abandoned result.
+    if (!stillPlaying(state, startId)) return;
 
     const { matchJournal, dailyChallenge, dailyResult } = store.getState();
     const finishedJournal = closeJournal(matchJournal, state);
@@ -1669,6 +1546,8 @@ export function createGameController(store, renderer, soundManager, preferencesM
     store.setState({
       gameState: state,
       screen: 'gameOver',
+      ...EMPTY_SELECTION,
+      awaitingInput: null,
       matchJournal: finishedJournal,
       dailyChallenge: reconciledChallenge,
       dailyResult: result,
@@ -1713,19 +1592,40 @@ export function createGameController(store, renderer, soundManager, preferencesM
 
   /** Navigate to replay viewer for the current game's replay. */
   function viewGameReplay() {
-    gameStartId++;
     const { currentReplay } = store.getState();
     if (currentReplay) {
+      gameStartId++;
+      replayRenderedState = null;
       store.setState({ screen: 'replay', replayOrigin: 'gameOver' });
+    }
+  }
+
+  function restoreLiveBoard(gameState) {
+    if (!liveBoardNeedsRedraw || !gameState) return true;
+    try {
+      renderer.drawMap(gameState);
+      liveBoardNeedsRedraw = false;
+      return true;
+    } catch (err) {
+      console.error('[GameController] Failed to restore the live board:', err);
+      return false;
     }
   }
 
   /** Return from replay viewer to the screen that opened it. */
   function goBackFromReplay() {
+    const { replayOrigin, gameState } = store.getState();
     replayRenderedState = null;
-    const { replayOrigin } = store.getState();
     if (replayOrigin === 'gameOver') {
-      store.setState({ screen: 'gameOver', replayOrigin: null });
+      // Always leave History, even if the canvas could not be restored.
+      const restored = restoreLiveBoard(gameState);
+      store.setState({
+        screen: 'gameOver',
+        replayOrigin: null,
+        error: restored ? null : 'Couldn’t redraw the board. Reopen History to try again.',
+      });
+    } else if (replayOrigin) {
+      store.setState({ screen: replayOrigin, currentReplay: null, replayOrigin: null });
     } else {
       goToTitle();
     }
@@ -1737,10 +1637,15 @@ export function createGameController(store, renderer, soundManager, preferencesM
    * AI players finish the game.
    */
   async function startSpectate() {
-    aiAborted = true; // stop any running AI loop
-
     const { gameState } = store.getState();
     if (!gameState || gameState.phase === GAME_PHASES.GAME_OVER) return;
+    // Spectate only updates changed territories, so never start it on a
+    // partial replay frame. A transient failure on Back gets a second try.
+    if (!restoreLiveBoard(gameState)) {
+      store.setState({ error: 'Couldn’t redraw the board. Try Spectate again.' });
+      return;
+    }
+    const startId = ++gameStartId;
 
     /*
      * Ensure every player slot has an AI function. playerNames is left alone on
@@ -1751,8 +1656,11 @@ export function createGameController(store, renderer, soundManager, preferencesM
     for (let i = 0; i < aiFunctions.length; i++) {
       if (!aiFunctions[i]) {
         try {
-          aiFunctions[i] = await getAIImplementation('ai_default');
+          const fallback = await getAIImplementation('ai_default');
+          if (startId !== gameStartId) return;
+          aiFunctions[i] = fallback;
         } catch (err) {
+          if (startId !== gameStartId) return;
           console.error(`[GameController] Failed to load fallback AI for player ${i}:`, err);
           store.setState({ error: 'Could not start spectate mode: AI failed to load.' });
           return;
@@ -1764,6 +1672,7 @@ export function createGameController(store, renderer, soundManager, preferencesM
       screen: 'playing',
       humanPlayerIndex: null,
       humanEliminated: false,
+      ...EMPTY_SELECTION,
       awaitingInput: null,
       error: null,
       // BoardFocus unmounts with the human seat, and that unmount is as silent
@@ -1774,6 +1683,7 @@ export function createGameController(store, renderer, soundManager, preferencesM
     // every other seam that nulls the id, not by what happened to run before
     // this one (#211). Guarded like the refreshCandidateHighlights() below:
     // `hexGrid` is null when init() failed.
+    renderer?.hexGrid?.clearSelectionHighlights();
     if (renderer && renderer.hexGrid) renderer.hexGrid.clearFocusHighlight();
     refreshCandidateHighlights(); // nobody to hint to once the seat is an AI's
 
@@ -1791,6 +1701,7 @@ export function createGameController(store, renderer, soundManager, preferencesM
   function updateReplayBoard(state) {
     if (renderer && state) {
       try {
+        if (store.getState().replayOrigin === 'gameOver') liveBoardNeedsRedraw = true;
         const prev = replayRenderedState;
         if (prev && prev.grid === state.grid) {
           renderer.update(prev, state);
@@ -1820,7 +1731,8 @@ export function createGameController(store, renderer, soundManager, preferencesM
 
   /** Apply END_TURN action and advance to next player. */
   async function endTurn() {
-    const prevState = store.getState().gameState;
+    const startId = gameStartId;
+    const { gameState: prevState, selectedFrom } = store.getState();
     if (!prevState) return;
 
     // Snapshot dice counts before reinforcement
@@ -1840,7 +1752,7 @@ export function createGameController(store, renderer, soundManager, preferencesM
        * next-turn timer, and clear a confirm dialog raised over this game so it
        * can't be flagged open on the title screen (or in the next game).
        */
-      aiAborted = true;
+      gameStartId++;
       clearNextTurnTimer();
       store.setState({
         screen: 'title',
@@ -1884,11 +1796,11 @@ export function createGameController(store, renderer, soundManager, preferencesM
     store.setState({
       gameState: nextState,
       matchJournal: stepJournal(prevState, nextState),
-      selectedFrom: null,
-      selectedTo: null,
+      ...EMPTY_SELECTION,
       awaitingInput: null,
       animationPhase: 'idle',
     });
+    if (selectedFrom != null) renderer?.hexGrid?.clearSelectionHighlights();
     refreshCandidateHighlights(); // the turn is over — nothing left to offer
 
     // Update renderer, then animate reinforcements on top
@@ -1903,16 +1815,8 @@ export function createGameController(store, renderer, soundManager, preferencesM
       renderer.update(prevState, nextState);
     }
 
-    /*
-     * The reinforcement flash runs with animationPhase already back to 'idle',
-     * so QUIT/Escape are live across it (#181). Everything below drives the game
-     * forward — scheduling the next turn or ending it — which on the title
-     * screen means a stray startTurn() with a null gameState, or a game-over
-     * screen for a game the player abandoned. The screen is the test to make,
-     * not `aiAborted` — that flag is stale outside the AI loop (see the note in
-     * triggerGameOver), and a human END TURN lands here too.
-     */
-    if (store.getState().screen !== 'playing') return;
+    // Leaving during the flash cancels the old match's next turn or result.
+    if (!stillPlaying(nextState, startId)) return;
 
     if (nextState.phase === GAME_PHASES.GAME_OVER) {
       await triggerGameOver(nextState);
@@ -1933,7 +1837,7 @@ export function createGameController(store, renderer, soundManager, preferencesM
     clearNextTurnTimer();
     nextTurnTimer = setTimeout(() => {
       nextTurnTimer = null;
-      startTurn();
+      if (startId === gameStartId) startTurn();
     }, 100);
   }
 
@@ -1954,6 +1858,8 @@ export function createGameController(store, renderer, soundManager, preferencesM
     goToOnlineLeaderboard,
     goToReplay,
     handleTerritoryClick,
+    confirmAttack,
+    toggleLargestGroup,
     cancelSelection,
     endHumanTurn,
     refreshCandidateHighlights,

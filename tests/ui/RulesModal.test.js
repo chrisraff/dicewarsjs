@@ -3,7 +3,7 @@
  * RulesModal tests
  *
  * Covers the "How to play" reference card: it only exists while the store says
- * so, every dismissal path (the close button, GOT IT, Escape, the backdrop)
+ * so, every dismissal path (the close button, Got it, Escape, the backdrop)
  * reports one close, Escape is claimed so the quit confirm behind it stays
  * shut, Tab stays inside the card, and focus goes back to whatever opened it.
  */
@@ -13,7 +13,9 @@ import { act } from 'preact/test-utils';
 import { RulesModal, RULES_SECTIONS } from '../../src/ui/RulesModal.jsx';
 import { createGameStore } from '../../src/store/GameStore.js';
 import { MAX_DICE } from '../../src/engine/constants.js';
-import { BOARD_HINTS_LABEL } from '../../src/ui/SettingsPanel.jsx';
+import { attackOdds } from '../../src/game/attackOdds.js';
+import { formatWinChance } from '../../src/game/attackPreview.js';
+import { BOARD_HINTS_LABEL, ROLL_ON_RESELECT_LABEL } from '../../src/ui/SettingsPanel.jsx';
 
 let container;
 /** Stand-in for the HUD's RULES button — whatever had focus before the card. */
@@ -102,7 +104,10 @@ describe('RulesModal', () => {
     const sections = container.querySelectorAll('.dw-rules-sec');
     expect(sections.length).toBe(RULES_SECTIONS.length);
     for (const section of sections) {
-      expect(section.querySelector('svg')).toBeTruthy();
+      const figure = section.querySelector('svg');
+      expect(figure).toBeTruthy();
+      expect(figure.getAttribute('aria-hidden')).toBe('true');
+      expect(figure.getAttribute('focusable')).toBe('false');
     }
     // The engine's own numbers, not the docs': ties, the 8-dice cap, the cap on
     // long games. A copy edit that drops one of these should fail here.
@@ -117,25 +122,66 @@ describe('RulesModal', () => {
     expect(container.textContent).toMatch(new RegExp(BOARD_HINTS_LABEL));
   });
 
-  /*
-   * The keyboard route is only discoverable if the card says it exists: before
-   * #201 there was no key that ended a turn at all. It rides in Tips, next to
-   * the other non-strategy note ("Your luck"), rather than in the Attack
-   * paragraph — which the card's own promise keeps to two lines of copy.
-   */
-  it('tells a keyboard player how to reach END TURN (#201)', () => {
+  it('teaches previewing, comparing and confirming an attack in order', () => {
+    renderModal({ rulesOpen: true });
+    const attack = RULES_SECTIONS.find(section => section.id === 'attack');
+    expect(attack.body).toMatch(/at least 2 dice.*adjacent enemy/i);
+    expect(attack.body).toMatch(/preview below the board.*win chance.*dice at turn end/i);
+    expect(attack.body).toMatch(
+      /compare targets.*select the same target again or choose Roll dice/i
+    );
+    expect(attack.body).toContain(ROLL_ON_RESELECT_LABEL);
+    expect(container.textContent).toContain(attack.body);
+    expect(container.textContent).not.toMatch(/two clicks to attack/i);
+  });
+
+  it('gives the same fair and Custom win chances as the live preview', () => {
+    renderModal({ rulesOpen: true });
+    const text = container.textContent;
+    expect(text).toMatch(/Custom.*Your luck.*one die for Lucky.*two for Very lucky/i);
+    expect(text).toMatch(/attack and defense.*drop that many of your lowest rolls/i);
+    expect(text).toContain('3 dice against 2');
+    const [fair, lucky, veryLucky] = [0, 1, 2].map(level =>
+      formatWinChance(attackOdds(3, 2, level, 0))
+    );
+    expect(text).toContain(`${fair} with fair dice`);
+    expect(text).toContain(`${lucky} with Lucky`);
+    expect(text).toContain(`${veryLucky} with Very lucky`);
+    const attack = container.querySelectorAll('.dw-rules-sec')[1];
+    expect(attack.querySelector('svg').textContent).toContain(fair);
+    expect(text).toContain('move all but one die into the captured territory');
+    expect(text).toContain('stack drops to one die');
+  });
+
+  it('explains the board key, group inspection, stock and cancelling a preview', () => {
+    renderModal({ rulesOpen: true });
+    const text = container.textContent;
+    expect(text).toMatch(/both stacks.*four in each.*number gives the total.*Dice style/);
+    expect(text).toMatch(/Board hints.*dotted outlines.*stacks and targets/);
+    expect(text).toMatch(/Show connections.*solid lines.*existing links.*dashed lines.*capture/);
+    expect(text).toMatch(/End turn.*one die per territory.*largest connected group/);
+    expect(text).toContain('Select Largest group to highlight it');
+    expect(text).toMatch(/All player stats.*Turn order.*Land and Stock/);
+    expect(text).toContain('Extras wait in Stock');
+    expect(text).toMatch(/Clear.*Escape.*water.*cancel your selection/);
+    expect(text).toMatch(/Largest group view.*restores any preview/);
+  });
+
+  it('tells a keyboard player how to preview, reach Roll dice and End turn (#201)', () => {
     renderModal({ rulesOpen: true });
 
     const tips = RULES_SECTIONS.find(section => section.id === 'tips');
     const keyboardTip = tips.bullets.find(bullet => /Keyboard/.test(bullet));
     expect(keyboardTip).toBeTruthy();
-    expect(keyboardTip).toMatch(/Tab/);
-    expect(keyboardTip).toMatch(/END TURN/);
+    expect(keyboardTip).toMatch(/Tab.*territories.*arrow keys/);
+    expect(keyboardTip).toContain('Enter or Space');
+    expect(keyboardTip).toMatch(/Tab from a previewed target to Roll dice/);
+    expect(keyboardTip).toMatch(/End turn/);
     // The one-key shortcut, as its own word rather than any letter E in the line.
     expect(keyboardTip).toMatch(/\bE\b/);
-    expect(container.textContent).toContain('END TURN');
+    expect(container.textContent).toContain('Press E for End turn');
 
-    // Attack stays the two-click explanation it was; the keys live in Tips.
+    // The key instructions live together in Tips.
     const attack = RULES_SECTIONS.find(section => section.id === 'attack');
     expect(attack.body).not.toMatch(/Tab|keyboard/i);
   });
@@ -149,10 +195,10 @@ describe('RulesModal', () => {
     expect(dialog()).toBeNull();
   });
 
-  it('closes from GOT IT', () => {
+  it('closes from Got it', () => {
     const { onClose } = renderModal({ rulesOpen: true });
 
-    act(() => buttonByText('GOT IT').click());
+    act(() => buttonByText('Got it').click());
 
     expect(onClose).toHaveBeenCalledTimes(1);
     expect(dialog()).toBeNull();
@@ -263,7 +309,7 @@ describe('RulesModal', () => {
      * lost preventDefault(): assert the cancellation too, or a real browser
      * would move focus again and hop straight out of the card.
      */
-    const stops = [closeBtn(), scrollRegion(), buttonByText('GOT IT')];
+    const stops = [closeBtn(), scrollRegion(), buttonByText('Got it')];
     expect(document.activeElement).toBe(stops[1]);
     expect(tab().defaultPrevented).toBe(true);
     expect(document.activeElement).toBe(stops[2]);
@@ -272,15 +318,25 @@ describe('RulesModal', () => {
     expect(document.activeElement).toBe(stops[0]);
     expect(tab(true).defaultPrevented).toBe(true);
     expect(document.activeElement).toBe(stops[2]);
+    tab(true);
+    expect(document.activeElement).toBe(stops[1]);
+
+    // Pressing a heading or the card's padding can move focus to the dialog itself.
+    dialog().focus();
+    tab();
+    expect(document.activeElement).toBe(stops[0]);
+    dialog().focus();
+    tab(true);
+    expect(document.activeElement).toBe(stops[2]);
   });
 
   it('drops the entrance animation when reduced motion is on', () => {
     renderModal({ rulesOpen: true, preferences: { reducedMotion: 'on' } });
-    expect(dialog().className).not.toContain('dw-rules-card-anim');
+    expect(dialog().className).not.toContain('tt-popup-anim');
   });
 
   it('plays the entrance otherwise', () => {
     renderModal({ rulesOpen: true, preferences: { reducedMotion: 'system' } });
-    expect(dialog().className).toContain('dw-rules-card-anim');
+    expect(dialog().className).toContain('tt-popup-anim');
   });
 });

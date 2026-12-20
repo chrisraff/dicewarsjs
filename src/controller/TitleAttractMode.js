@@ -1,20 +1,12 @@
 /**
  * Title Attract Mode
  *
- * Plays a slow, fully-AI game on the PixiJS board behind the menu screens —
- * the modern take on the original title's pale background map. Purely
- * decorative: it owns a private engine state (never written to the GameStore)
- * and steps it on a timer, so it can't interfere with the GameController's
- * game flow. It runs only while `store.screen` is one of ATTRACT_SCREENS
- * (title plus the arena/tournament/leaderboard hub screens, which float their
- * chrome over the same scrimmed board) and the controller's own rendering
- * only happens on other screens, so the two never draw over each other. The
- * board persists across hops between attract screens — navigation doesn't
- * reset the background war.
+ * Plays a slow AI game behind the bot hubs. The board persists across hubs
+ * and uses a private engine state so it never touches the player's game.
+ * The illustrated title hides the canvas and needs no bots or board.
  *
- * Deliberately uses only lightweight hand-written bots: importing a neural
- * persona here would pull its ~0.5 MB weight chunk into every page load,
- * defeating the code-splitting that keeps the title screen light (issue #51).
+ * Only hand-written bots play here so the backdrop never pulls in a neural
+ * persona's ~0.5 MB weight chunk (issue #51).
  *
  * @module controller/TitleAttractMode
  */
@@ -34,14 +26,10 @@ import { AI_STRATEGIES } from '../ai/aiConfig.js';
 export const ATTRACT_BOT_IDS = ['ai_default', 'ai_defensive', 'ai_adaptive', 'ai_strategist'];
 
 /**
- * Screens that show the background game. main.jsx spreads this array into its
- * canvas-visibility list, so every attract screen automatically shows the
- * canvas — the mode must never step a board nobody can see. The mode rail's
- * NAV_TABS (ui/menuChrome.jsx) mirrors this list — the hub chrome (the rail,
- * or the title's footer row) belongs exactly where the live board runs behind
- * it (a test pins the two equal).
+ * main.jsx also uses this list to show the canvas on every hub with a live
+ * backdrop. These are the destinations in NAV_TABS except the title.
  */
-export const ATTRACT_SCREENS = ['title', 'arena', 'tournament', 'onlineLeaderboard'];
+export const ATTRACT_SCREENS = ['arena', 'tournament', 'onlineLeaderboard'];
 
 /** Board shape for the background game. */
 const ATTRACT_PLAYER_COUNT = 7;
@@ -91,14 +79,14 @@ export function createTitleAttractMode({
 
   async function loadBots() {
     if (botFns) return botFns;
-    botFns = botLoader
-      ? await botLoader()
-      : await Promise.all(ATTRACT_BOT_IDS.map(id => AI_STRATEGIES[id].loader()));
-    return botFns;
+    return botLoader
+      ? botLoader()
+      : Promise.all(ATTRACT_BOT_IDS.map(id => AI_STRATEGIES[id].loader()));
   }
 
   function schedule(ms) {
     clearTimeout(timer);
+    if (typeof document !== 'undefined' && document.hidden) return;
     timer = setTimeout(tick, ms);
   }
 
@@ -181,25 +169,29 @@ export function createTitleAttractMode({
 
   /** Begin the background game. Safe to call when already running (no-op). */
   async function start() {
-    if (running) return;
+    if (running || !ATTRACT_SCREENS.includes(store.getState().screen)) return;
     if (!renderer || !renderer.initialized) return;
     running = true;
     const myToken = ++token;
 
     try {
-      await loadBots();
+      // A trip through the title can leave an older load pending. Only the
+      // current visit may install its bots or stop the loop on failure.
+      const bots = await loadBots();
+      if (myToken !== token) return;
+      botFns = bots;
     } catch (err) {
+      if (myToken !== token) return;
       console.error('[TitleAttractMode] failed to load bots:', err);
-      running = false;
+      stop();
       return;
     }
-    if (!running || myToken !== token) return; // stopped while loading
 
     try {
       newRound();
     } catch (err) {
       console.error('[TitleAttractMode] map generation failed:', err);
-      running = false;
+      stop();
       return;
     }
     // Under reduced motion the freshly drawn board stays static — no stepping.
@@ -247,7 +239,7 @@ export function createTitleAttractMode({
     if (typeof document !== 'undefined') {
       document.addEventListener('visibilitychange', handleVisibilityChange);
     }
-    if (ATTRACT_SCREENS.includes(store.getState().screen)) start();
+    start();
   }
 
   function destroy() {

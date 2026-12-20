@@ -103,10 +103,8 @@ describe('TopNav', () => {
     scratch.remove();
   });
 
-  // The hub chrome belongs exactly where the live attract board runs behind
-  // it; both lists' comments say "must stay in sync" — this makes it so.
-  it('keeps NAV_TABS in sync with ATTRACT_SCREENS', () => {
-    expect(NAV_TABS.map(t => t.id)).toEqual(ATTRACT_SCREENS);
+  it('shows the live backdrop on every rail destination except the illustrated title', () => {
+    expect(ATTRACT_SCREENS).toEqual(NAV_TABS.filter(t => t.id !== 'title').map(t => t.id));
   });
 });
 
@@ -195,14 +193,13 @@ describe('App mode-rail wiring', () => {
     }
   );
 
-  // NAV_TABS ↔ ATTRACT_SCREENS is pinned above; this closes the third member of
-  // the sync triad. A new hub tab with no NAV_METHODS entry is
+  // A new hub tab with no NAV_METHODS entry is
   // `controller[undefined]()` on the first click.
   it('has a controller method for every hub tab (NAV_METHODS covers NAV_TABS)', () => {
     expect(NAV_TABS.map(t => t.id).filter(id => !(id in NAV_METHODS))).toEqual([]);
   });
 
-  // #182: the landing page's scan (and tab) path is setup → START; the
+  // #182: the landing page's scan (and tab) path is setup → Preview map; the
   // bot-author screens are reached from the footer, not a rail above the
   // setup. Battle is not offered — it is the screen you are on.
   it('carries the footer row instead of the rail on the title screen', () => {
@@ -257,7 +254,7 @@ describe('App mode-rail wiring', () => {
    * to survive TopNav's teardown — so drive it through App rather than the
    * components in isolation.
    */
-  it('lands focus on START when the rail navigates back to the title', async () => {
+  it('lands focus on Preview map when the rail navigates back to the title', async () => {
     vi.stubGlobal(
       'fetch',
       vi.fn(() => Promise.resolve({ ok: false, status: 503 }))
@@ -270,7 +267,9 @@ describe('App mode-rail wiring', () => {
 
     // The rail is gone, so TopNav (and the tab that had focus) unmounted.
     expect(rail()).toBeNull();
-    const start = [...container.querySelectorAll('button')].find(b => b.textContent === 'START');
+    const start = [...container.querySelectorAll('button')].find(
+      b => b.textContent === 'Preview map'
+    );
     expect(start).toBeTruthy();
     expect(document.activeElement).toBe(start);
 
@@ -325,33 +324,25 @@ describe('MenuScreen headline focus (#189)', () => {
   });
 });
 
-/*
- * The current tab and the screen headline are lettered in the logotype bevel,
- * hardcoded at #ff9c00 until #220 measured it at 1.83:1 (tab) and 1.85:1
- * (headline) over the light theme's pale scrim. Both now read the --ui-bevel-*
- * tokens; themes.test.js measures what those resolve to, so what these pin is
- * that the stylesheets ask for the tokens and that no literal was left behind.
- */
-describe('logotype bevel tokens (#220)', () => {
-  /** The stylesheet a component mounts alongside its markup. */
-  const styleText = () => container.querySelector('style').textContent;
-
-  it('letters the current tab in the small bevel tokens', () => {
+describe('Tabletop navigation', () => {
+  it('uses accessible text and a decorative icon for each destination', () => {
     render(h(TopNav, { active: 'arena', onNavigate: vi.fn() }), container);
-    expect(styleText()).toContain('color: var(--ui-bevel-face);');
-    expect(styleText()).toContain('text-shadow: var(--ui-bevel-shadow);');
+    for (const item of tabs()) {
+      expect(item.querySelector('svg[aria-hidden="true"] path').getAttribute('d')).toBeTruthy();
+      expect(item.textContent.trim()).toBeTruthy();
+    }
   });
 
-  it('letters the screen headline in the display bevel tokens', () => {
-    render(h(MenuScreen, { title: 'Arena' }), container);
-    expect(styleText()).toContain('color: var(--ui-bevel-face-display);');
-    expect(styleText()).toContain('text-shadow: var(--ui-bevel-shadow-display);');
+  it('skips the entrance animation for reduced motion', () => {
+    render(h(TopNav, { active: 'arena', animate: false }), container);
+    expect(rail().classList.contains('dw-topnav-drop')).toBe(false);
   });
 
-  it('leaves no hardcoded wordmark orange in the rail or chrome CSS', () => {
-    render(h(TopNav, { active: 'arena', onNavigate: vi.fn() }), container);
-    expect(styleText().toLowerCase()).not.toContain('#ff9c00');
-    render(h(MenuScreen, { title: 'Arena' }), container);
-    expect(styleText().toLowerCase()).not.toContain('#ff9c00');
+  it('keeps the navigation mounted when changing competitions', () => {
+    render(h(TopNav, { active: 'arena' }), container);
+    const first = rail();
+    render(h(TopNav, { active: 'tournament' }), container);
+    expect(rail()).toBe(first);
+    expect(rail().querySelector('[aria-current]').textContent).toBe('Tournament');
   });
 });

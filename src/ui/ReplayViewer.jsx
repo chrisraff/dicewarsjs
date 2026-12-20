@@ -1,443 +1,303 @@
 /**
- * Replay Viewer
- *
- * Step-through replay viewer with play/pause, speed control, and URL sharing.
- * Reconstructs game state from a compact replay using the engine.
- *
- * Supports two layout modes:
- * - Default: full-screen centered layout (for screens without a canvas)
- * - Overlay: compact bottom bar over the PixiJS canvas
+ * The replay controls are shared by the standalone viewer and the live
+ * canvas overlay. In the overlay the renderer fits the empty map slot.
  *
  * @module ui/ReplayViewer
  */
-
-import { useState, useEffect, useRef, useCallback } from 'preact/hooks';
-import { replayToState, getReplayLength, serializeReplay } from '../arena/replayFormat.js';
-import { replayGame } from '../engine/GameRunner.js';
+import { useEffect, useRef, useState } from 'preact/hooks';
+import { competitorIndex } from '../arena/competitiveRoster.js';
+import { getReplayLength } from '../arena/replayFormat.js';
+import { sharedReplayLink } from '../controller/sharedReplay.js';
+import { createGame, replayGame } from '../engine/GameRunner.js';
+import { SetupDialog } from './SetupDialog.jsx';
+import { TableIcon, SeatBadge } from './tabletopIcons.jsx';
+import './mapPreview.css';
+import './replay.css';
 
 const SPEEDS = [1, 2, 4, 8];
-
-const STYLE = {
-  /* ---- full-screen (default) layout ---- */
-  container: {
-    display: 'flex',
-    flexDirection: 'column',
-    alignItems: 'center',
-    height: '100%',
-    pointerEvents: 'auto',
-    userSelect: 'none',
-    padding: '2rem',
-  },
-  title: {
-    fontFamily: 'Anton, sans-serif',
-    fontSize: '2rem',
-    color: 'var(--ui-accent)',
-    marginBottom: '1rem',
-  },
-  info: {
-    fontFamily: 'Roboto, sans-serif',
-    fontSize: '0.85rem',
-    color: 'var(--ui-text-muted)',
-    marginBottom: '1rem',
-    textAlign: 'center',
-  },
-  controls: {
-    display: 'flex',
-    gap: '0.5rem',
-    alignItems: 'center',
-    marginBottom: '1rem',
-  },
-  btn: {
-    fontFamily: 'Anton, sans-serif',
-    fontSize: '1rem',
-    padding: '0.3rem 0.8rem',
-    background: 'transparent',
-    border: '2px solid var(--ui-accent)',
-    color: 'var(--ui-accent)',
-    cursor: 'pointer',
-    borderRadius: '4px',
-  },
-  btnActive: {
-    background: 'var(--ui-accent)',
-    color: '#fff',
-  },
-  speedBtn: {
-    fontFamily: 'Roboto, sans-serif',
-    fontSize: '0.8rem',
-    padding: '0.2rem 0.5rem',
-    background: 'transparent',
-    border: '1px solid var(--ui-border)',
-    color: 'var(--ui-text)',
-    cursor: 'pointer',
-    borderRadius: '3px',
-  },
-  speedBtnActive: {
-    borderColor: 'var(--ui-accent)',
-    color: 'var(--ui-accent)',
-  },
-  slider: {
-    width: '300px',
-    accentColor: 'var(--ui-accent)',
-  },
-  counter: {
-    fontFamily: 'Roboto, monospace',
-    fontSize: '0.85rem',
-    color: 'var(--ui-text)',
-    minWidth: '100px',
-    textAlign: 'center',
-  },
-  backBtn: {
-    fontFamily: 'Anton, sans-serif',
-    fontSize: '1rem',
-    padding: '0.4rem 1.5rem',
-    background: 'transparent',
-    border: '2px solid var(--ui-accent)',
-    color: 'var(--ui-accent)',
-    cursor: 'pointer',
-    borderRadius: '6px',
-    marginTop: '1rem',
-  },
-  shareBtn: {
-    fontFamily: 'Roboto, sans-serif',
-    fontSize: '0.8rem',
-    padding: '0.2rem 0.6rem',
-    background: 'transparent',
-    border: '1px solid var(--ui-border)',
-    color: 'var(--ui-text-muted)',
-    cursor: 'pointer',
-    borderRadius: '3px',
-  },
-  errorBanner: {
-    background: 'var(--ui-accent-soft)',
-    border: '1px solid var(--ui-accent)',
-    color: 'var(--ui-accent)',
-    padding: '0.6rem 1.2rem',
-    borderRadius: '6px',
-    marginBottom: '1rem',
-    fontSize: '0.85rem',
-    textAlign: 'center',
-    maxWidth: '400px',
-  },
-  copied: {
-    fontFamily: 'Roboto, sans-serif',
-    fontSize: '0.75rem',
-    color: 'var(--ui-accent)',
-    marginLeft: '0.5rem',
-  },
-
-  /* ---- overlay layout ---- */
-  overlayContainer: {
-    position: 'absolute',
-    bottom: 0,
-    left: 0,
-    right: 0,
-    display: 'flex',
-    flexDirection: 'column',
-    alignItems: 'center',
-    background: 'var(--ui-overlay-bg)',
-    padding: '0.6rem 1rem 0.8rem',
-    pointerEvents: 'auto',
-    userSelect: 'none',
-    gap: '0.4rem',
-  },
-  overlayInfo: {
-    fontFamily: 'Roboto, sans-serif',
-    fontSize: '0.75rem',
-    color: 'var(--ui-text-muted)',
-    textAlign: 'center',
-  },
-  overlayControls: {
-    display: 'flex',
-    gap: '0.4rem',
-    alignItems: 'center',
-  },
-  overlaySlider: {
-    width: '220px',
-    accentColor: 'var(--ui-accent)',
-  },
-  overlayBackBtn: {
-    fontFamily: 'Anton, sans-serif',
-    fontSize: '0.85rem',
-    padding: '0.2rem 1rem',
-    background: 'transparent',
-    border: '2px solid var(--ui-accent)',
-    color: 'var(--ui-accent)',
-    cursor: 'pointer',
-    borderRadius: '4px',
-  },
+const MEDIA = {
+  play: 'M6 4v16l13-8Z',
+  pause: 'M5 4h5v16H5zm9 0h5v16h-5z',
+  previous: 'M4 4h3v16H4zm16 0v16L8 12Z',
+  next: 'M17 4h3v16h-3zM4 4v16l12-8Z',
 };
+
+function MediaIcon({ name }) {
+  return (
+    <svg className="tt-icon" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+      <path d={MEDIA[name]} />
+    </svg>
+  );
+}
+
+// The replay already holds the history. Keep only board snapshots every 50
+// actions and the current frame. Even after dragging straight to the end,
+// stepping back then costs at most 49 actions, and playing forward costs one.
+const CHECKPOINT = 50;
+function frameAt(replay, index, frames) {
+  if (!frames.size) frames.set(0, createGame({ ...replay.config, recordHistory: false }));
+  if (frames.has(index)) return frames.get(index);
+
+  let start = 0;
+  for (const key of frames.keys()) {
+    if (key < index && key > start) start = key;
+  }
+  let state = frames.get(start);
+  for (const key of frames.keys()) {
+    if (key % CHECKPOINT !== 0) frames.delete(key);
+  }
+  while (start < index) {
+    const end = Math.min(index, start + CHECKPOINT - (start % CHECKPOINT));
+    state = replayGame(state, replay.actions.slice(start, end));
+    frames.set(end, state);
+    start = end;
+  }
+  return state;
+}
+
+function CopyLink({ replay }) {
+  const [feedback, setFeedback] = useState('');
+  useEffect(() => {
+    if (!feedback) return undefined;
+    const timeout = setTimeout(() => setFeedback(''), 2500);
+    return () => clearTimeout(timeout);
+  }, [feedback]);
+
+  async function copy() {
+    try {
+      const link = sharedReplayLink(replay);
+      if (!link) {
+        setFeedback('Too long to link');
+        return;
+      }
+      await navigator.clipboard.writeText(link);
+      setFeedback('Copied!');
+    } catch (err) {
+      console.error('[ReplayViewer] Share failed:', err);
+      setFeedback('Copy failed');
+    }
+  }
+
+  return (
+    <button type="button" className="tt-button tt-small replay-copy" onClick={copy}>
+      {!feedback && <TableIcon name="link" />}
+      <span aria-live="polite">{feedback || 'Copy link'}</span>
+    </button>
+  );
+}
 
 /**
  * @param {Object} props
- * @param {import('../arena/replayFormat.js').Replay} props.replay - Replay data
- * @param {Function} [props.onStateChange] - Called with game state on each step
- * @param {() => void} props.onBack - Navigate back
- * @param {boolean} [props.overlay] - Use compact bottom-bar layout over canvas
+ * @param {import('../arena/replayFormat.js').Replay} props.replay
+ * @param {Function} [props.onStateChange] - Publish the reconstructed frame to the renderer
+ * @param {() => void} props.onBack - Return to the source of the replay
+ * @param {boolean} [props.overlay] - Reserve space for the canvas between the header and controls
+ * @param {Function} [props.boardRef] - Map slot for Pixi
+ * @param {boolean} [props.colorBlind]
+ * @param {import('preact').ComponentChildren} [props.settings]
  */
-export function ReplayViewer({ replay, onStateChange, onBack, overlay = false }) {
-  const totalActions = getReplayLength(replay);
-  const [actionIndex, setActionIndex] = useState(0);
-  const [playing, setPlaying] = useState(false);
-  const [speed, setSpeed] = useState(1);
-  const [copied, setCopied] = useState(false);
-  const [shareError, setShareError] = useState(null);
-  const [replayError, setReplayError] = useState(null);
-  const intervalRef = useRef(null);
-  const stateCache = useRef(new Map());
-
-  // Clear cache when replay changes
-  useEffect(() => {
-    stateCache.current = new Map();
-    setActionIndex(0);
-  }, [replay]);
-
-  /*
-   * Reconstruct state at current index, using nearest cached checkpoint
-   * to avoid replaying from action 0 every time. Caches every 50 actions.
-   */
-  const getState = useCallback(
-    idx => {
-      if (stateCache.current.has(idx)) {
-        return stateCache.current.get(idx);
-      }
-
-      // Find nearest cached checkpoint at or below idx
-      let bestCachedIdx = -1;
-      for (const cachedIdx of stateCache.current.keys()) {
-        if (cachedIdx <= idx && cachedIdx > bestCachedIdx) {
-          bestCachedIdx = cachedIdx;
-        }
-      }
-
-      let state;
-      if (bestCachedIdx >= 0) {
-        const baseState = stateCache.current.get(bestCachedIdx);
-        const actions = replay.actions.slice(bestCachedIdx, idx);
-        if (actions.length > 0) {
-          try {
-            state = replayGame(baseState, actions);
-          } catch (err) {
-            throw new Error(`Replay failed at action ${idx}: ${err.message}`);
-          }
-        } else {
-          state = baseState;
-        }
-      } else {
-        state = replayToState(replay, idx);
-      }
-
-      if (idx % 50 === 0 || idx === totalActions) {
-        stateCache.current.set(idx, state);
-      }
-
-      return state;
-    },
-    [replay, totalActions]
+export function ReplayViewer({
+  replay,
+  onStateChange,
+  onBack,
+  overlay = false,
+  boardRef,
+  colorBlind,
+  settings,
+}) {
+  const total = getReplayLength(replay);
+  const { bots = [], winner = null, turnCount = 0 } = replay.metadata;
+  const playerCount = replay.config.playerCount ?? bots.length;
+  const playerName = id => bots[id] || `Player ${id + 1}`;
+  const badge = id => (
+    <SeatBadge
+      id={id}
+      colorBlind={colorBlind}
+      symbol={replay.metadata.competition ? competitorIndex(bots[id]) : id}
+    />
   );
+  const [{ index, playing }, setPlayback] = useState({ index: 0, playing: false });
+  const [speed, setSpeed] = useState(1);
+  const [showPlayers, setShowPlayers] = useState(false);
+  const [error, setError] = useState(null);
+  const primary = useRef(null);
+  const frames = useRef(new Map());
+  const source = useRef(replay);
 
-  // Notify parent of state changes
-  useEffect(() => {
-    if (onStateChange) {
-      try {
-        const state = getState(actionIndex);
-        onStateChange(state);
-        setReplayError(null);
-      } catch (err) {
-        console.error('[ReplayViewer] State reconstruction failed:', err);
-        setReplayError(err.message);
-      }
-    }
-  }, [actionIndex, getState, onStateChange]);
-
-  // Auto-play interval
-  useEffect(() => {
-    if (playing) {
-      const ms = Math.max(50, 500 / speed);
-      intervalRef.current = setInterval(() => {
-        setActionIndex(prev => {
-          if (prev >= totalActions) {
-            setPlaying(false);
-            return prev;
-          }
-          return prev + 1;
-        });
-      }, ms);
-    }
-    return () => {
-      if (intervalRef.current) clearInterval(intervalRef.current);
-    };
-  }, [playing, speed, totalActions]);
-
-  const handlePlayPause = () => setPlaying(p => !p);
-  const handleStepBack = () => {
-    setPlaying(false);
-    setActionIndex(i => Math.max(0, i - 1));
-  };
-  const handleStepForward = () => {
-    setPlaying(false);
-    setActionIndex(i => Math.min(totalActions, i + 1));
-  };
-  const handleReset = () => {
-    setPlaying(false);
-    setActionIndex(0);
-  };
-  const handleSlider = e => {
-    setPlaying(false);
-    setActionIndex(Number(e.target.value));
-  };
-
-  const handleShare = async () => {
-    setShareError(null);
-    try {
-      const encoded = serializeReplay(replay);
-      const url = `${window.location.origin}${window.location.pathname}#replay=${encoded}`;
-      await navigator.clipboard.writeText(url);
-      setCopied(true);
-      setTimeout(() => setCopied(false), 2000);
-    } catch (err) {
-      console.error('[ReplayViewer] Share failed:', err);
-      setShareError('Could not copy link');
-      setTimeout(() => setShareError(null), 3000);
-    }
-  };
-
-  const { metadata } = replay;
-
-  if (overlay) {
-    return (
-      <div style={STYLE.overlayContainer}>
-        {replayError && <div style={STYLE.errorBanner}>Replay error: {replayError}</div>}
-
-        <div style={STYLE.overlayInfo}>
-          {metadata.bots.join(' vs ')} · {metadata.turnCount} turns
-          {metadata.winner !== null &&
-            ` · Winner: ${metadata.bots[metadata.winner] || `Player ${metadata.winner}`}`}
-        </div>
-
-        <div style={STYLE.overlayControls}>
-          <button style={STYLE.btn} onClick={handleReset}>
-            &#x23EE;
-          </button>
-          <button style={STYLE.btn} onClick={handleStepBack}>
-            &#x23EA;
-          </button>
-          <button
-            style={{ ...STYLE.btn, ...(playing ? STYLE.btnActive : {}) }}
-            onClick={handlePlayPause}
-          >
-            {playing ? '\u23F8' : '\u25B6'}
-          </button>
-          <button style={STYLE.btn} onClick={handleStepForward}>
-            &#x23E9;
-          </button>
-
-          <input
-            type="range"
-            min="0"
-            max={totalActions}
-            value={actionIndex}
-            onInput={handleSlider}
-            style={STYLE.overlaySlider}
-          />
-
-          <span style={STYLE.counter}>
-            {actionIndex} / {totalActions}
-          </span>
-
-          {SPEEDS.map(s => (
-            <button
-              key={s}
-              style={{
-                ...STYLE.speedBtn,
-                ...(s === speed ? STYLE.speedBtnActive : {}),
-              }}
-              onClick={() => setSpeed(s)}
-            >
-              {s}x
-            </button>
-          ))}
-
-          <button style={STYLE.shareBtn} onClick={handleShare}>
-            Share
-          </button>
-          {copied && <span style={STYLE.copied}>Copied!</span>}
-          {shareError && <span style={STYLE.copied}>{shareError}</span>}
-        </div>
-
-        <button style={STYLE.overlayBackBtn} onClick={onBack}>
-          BACK
-        </button>
-      </div>
-    );
+  function seek(step) {
+    setPlayback({ index: step, playing: false });
   }
 
-  // Default full-screen layout
+  useEffect(() => {
+    primary.current?.focus({ preventScroll: true });
+  }, []);
+
+  useEffect(() => {
+    if (showPlayers) return undefined;
+    // Settings handles Escape on document before it reaches window.
+    const back = event => {
+      if (event.key === 'Escape' && !event.defaultPrevented) onBack();
+    };
+    window.addEventListener('keydown', back);
+    return () => window.removeEventListener('keydown', back);
+  }, [onBack, showPlayers]);
+
+  useEffect(() => {
+    if (source.current !== replay) {
+      source.current = replay;
+      frames.current.clear();
+      seek(0);
+      setError(null);
+      if (index !== 0) return;
+    }
+    if (!onStateChange) return;
+    try {
+      onStateChange(frameAt(replay, index, frames.current));
+      setError(null);
+    } catch (err) {
+      console.error('[ReplayViewer] State reconstruction failed:', err);
+      setError(`Could not show action ${index}. ${err.message}`);
+      seek(index);
+    }
+  }, [replay, index, onStateChange]);
+
+  useEffect(() => {
+    if (!playing) return undefined;
+    const interval = setInterval(() => {
+      setPlayback(current => {
+        if (!current.playing) return current;
+        const next = current.index + 1;
+        return { index: next, playing: next < total };
+      });
+    }, 500 / speed);
+    return () => clearInterval(interval);
+  }, [playing, speed, total]);
+
   return (
-    <div style={STYLE.container}>
-      <h2 style={STYLE.title}>REPLAY</h2>
-
-      {replayError && <div style={STYLE.errorBanner}>Replay error: {replayError}</div>}
-
-      <div style={STYLE.info}>
-        {metadata.bots.join(' vs ')} · {metadata.turnCount} turns
-        {metadata.winner !== null &&
-          ` · Winner: ${metadata.bots[metadata.winner] || `Player ${metadata.winner}`}`}
-      </div>
-
-      <div style={STYLE.controls}>
-        <button style={STYLE.btn} onClick={handleReset}>
-          &#x23EE;
-        </button>
-        <button style={STYLE.btn} onClick={handleStepBack}>
-          &#x23EA;
-        </button>
-        <button
-          style={{ ...STYLE.btn, ...(playing ? STYLE.btnActive : {}) }}
-          onClick={handlePlayPause}
-        >
-          {playing ? '\u23F8' : '\u25B6'}
-        </button>
-        <button style={STYLE.btn} onClick={handleStepForward}>
-          &#x23E9;
-        </button>
-      </div>
-
-      <input
-        type="range"
-        min="0"
-        max={totalActions}
-        value={actionIndex}
-        onInput={handleSlider}
-        style={STYLE.slider}
-      />
-
-      <div style={STYLE.counter}>
-        Action {actionIndex} / {totalActions}
-      </div>
-
-      <div style={STYLE.controls}>
-        {SPEEDS.map(s => (
+    <main className="dw-replay" aria-labelledby="replay-title" data-overlay={overlay || undefined}>
+      <div className="replay-layout">
+        <header className="preview-header">
           <button
-            key={s}
-            style={{
-              ...STYLE.speedBtn,
-              ...(s === speed ? STYLE.speedBtnActive : {}),
-            }}
-            onClick={() => setSpeed(s)}
+            type="button"
+            className="preview-back"
+            ref={!total ? primary : undefined}
+            onClick={onBack}
+            aria-label="Back"
+            title="Back (Esc)"
           >
-            {s}x
+            <TableIcon name="back" />
+            <span>Back</span>
           </button>
-        ))}
-        <button style={STYLE.shareBtn} onClick={handleShare}>
-          Share
-        </button>
-        {copied && <span style={STYLE.copied}>Copied!</span>}
-        {shareError && <span style={STYLE.copied}>{shareError}</span>}
+          <h1 id="replay-title">Replay</h1>
+          {settings}
+          <button
+            type="button"
+            className="replay-summary"
+            aria-haspopup="dialog"
+            title="View players"
+            onClick={() => {
+              seek(index);
+              setShowPlayers(true);
+            }}
+          >
+            {winner !== null && (
+              <>
+                {badge(winner)}
+                <strong>{playerName(winner)}</strong> won ·{' '}
+              </>
+            )}
+            {turnCount} {turnCount === 1 ? 'turn' : 'turns'} · {playerCount} players
+            <TableIcon name="chevron" />
+          </button>
+        </header>
+        {overlay && <div className="replay-map" aria-hidden="true" ref={boardRef} />}
+        <section className="tt-card replay-deck" aria-label="Playback controls">
+          {error && <p role="alert">{error}</p>}
+          <label className="replay-progress">
+            <span>
+              Action {index} / {total}
+            </span>
+            <input
+              type="range"
+              min="0"
+              max={total}
+              value={index}
+              aria-label="Replay position"
+              aria-valuetext={`Action ${index} of ${total}`}
+              onInput={event => seek(Number(event.currentTarget.value))}
+              disabled={!total}
+            />
+          </label>
+          <div className="replay-transport">
+            <button
+              type="button"
+              className="tt-button"
+              aria-label="Restart"
+              title="Restart"
+              disabled={!index}
+              onClick={() => seek(0)}
+            >
+              <TableIcon name="refresh" />
+            </button>
+            <button
+              type="button"
+              className="tt-button"
+              aria-label="Previous action"
+              title="Previous action"
+              disabled={!index}
+              onClick={() => seek(index - 1)}
+            >
+              <MediaIcon name="previous" />
+            </button>
+            <button
+              type="button"
+              className="tt-button tt-gold"
+              ref={total ? primary : undefined}
+              disabled={!total}
+              onClick={() => setPlayback({ index: index === total ? 0 : index, playing: !playing })}
+            >
+              <MediaIcon name={playing ? 'pause' : 'play'} />
+              {playing ? 'Pause' : index === total && total ? 'Replay' : 'Play'}
+            </button>
+            <button
+              type="button"
+              className="tt-button"
+              aria-label="Next action"
+              title="Next action"
+              disabled={index === total}
+              onClick={() => seek(index + 1)}
+            >
+              <MediaIcon name="next" />
+            </button>
+          </div>
+          <div className="replay-speed" role="group" aria-label="Playback speed">
+            {SPEEDS.map(rate => (
+              <button
+                type="button"
+                key={rate}
+                aria-pressed={rate === speed}
+                onClick={() => setSpeed(rate)}
+              >
+                {rate}x
+              </button>
+            ))}
+          </div>
+          <CopyLink replay={replay} />
+        </section>
+        {showPlayers && (
+          <SetupDialog title="Replay players" onClose={() => setShowPlayers(false)}>
+            <ol className="replay-players">
+              {Array.from({ length: playerCount }, (_, id) => (
+                <li key={id}>
+                  {badge(id)}
+                  <span>{playerName(id)}</span>
+                  {id === winner && <strong>Winner</strong>}
+                </li>
+              ))}
+            </ol>
+          </SetupDialog>
+        )}
       </div>
-
-      <button style={STYLE.backBtn} onClick={onBack}>
-        BACK
-      </button>
-    </div>
+    </main>
   );
 }

@@ -20,31 +20,6 @@
 
 import { Component } from 'preact';
 
-const STYLE = {
-  container: {
-    color: 'var(--ui-accent)',
-    padding: '2rem',
-    fontFamily: 'sans-serif',
-    textAlign: 'center',
-    /*
-     * #app is pointer-events:none (clicks fall through to the Pixi canvas);
-     * every interactive surface must opt back in, or the recovery buttons
-     * render but silently swallow clicks.
-     */
-    pointerEvents: 'auto',
-  },
-  button: {
-    marginTop: '1rem',
-    padding: '0.5rem 1.5rem',
-    fontSize: '1rem',
-    cursor: 'pointer',
-    background: 'var(--ui-accent)',
-    color: '#fff',
-    border: 'none',
-    borderRadius: '4px',
-  },
-};
-
 /*
  * Signatures of a failed dynamic import across bundlers/browsers: Vite emits "Failed to
  * fetch dynamically imported module", Chrome/Firefox "error loading dynamically imported
@@ -88,24 +63,20 @@ export class ErrorBoundary extends Component {
     const { error } = this.state;
     if (!error) return this.props.children;
 
-    if (isChunkLoadError(error)) {
-      return (
-        <div style={STYLE.container}>
-          <p>Couldn&apos;t load this screen.</p>
-          <p>The app was likely updated in the background, so reload to get the latest version.</p>
-          <button style={STYLE.button} onClick={() => window.location.reload()}>
-            Reload
+    const reload = isChunkLoadError(error);
+    return (
+      <div className="tt-message" role="alert">
+        <div className="tt-card">
+          <p>{reload ? "Couldn't load this screen." : 'Something went wrong.'}</p>
+          {reload && <p>Reload to get the latest version of Dice Wars.</p>}
+          <button
+            type="button"
+            className="tt-button tt-gold"
+            onClick={() => (reload ? window.location.reload() : this.setState({ error: null }))}
+          >
+            {reload ? 'Reload' : 'Try again'}
           </button>
         </div>
-      );
-    }
-
-    return (
-      <div style={STYLE.container}>
-        <p>Something went wrong.</p>
-        <button style={STYLE.button} onClick={() => this.setState({ error: null })}>
-          Try Again
-        </button>
       </div>
     );
   }

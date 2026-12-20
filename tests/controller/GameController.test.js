@@ -23,12 +23,12 @@ function makeGameState(overrides = {}) {
     turnOrder: [0, 1],
     currentPlayerIndex: 0,
     history: [],
-    areas: {
-      0: null, // area 0 is unused
-      1: { owner: 0, dice: 3, neighborAreaIds: [2, 3] },
-      2: { owner: 1, dice: 2, neighborAreaIds: [1, 3] },
-      3: { owner: 0, dice: 1, neighborAreaIds: [1, 2] },
-    },
+    areas: [
+      { size: 0, owner: -1, dice: 0, neighborAreaIds: [] },
+      { size: 1, owner: 0, dice: 3, neighborAreaIds: [2, 3] },
+      { size: 1, owner: 1, dice: 2, neighborAreaIds: [1, 3] },
+      { size: 1, owner: 0, dice: 1, neighborAreaIds: [1, 2] },
+    ],
     players: [
       { id: 0, alive: true, territoryCount: 2 },
       { id: 1, alive: true, territoryCount: 1 },
@@ -59,10 +59,9 @@ vi.mock('../../src/engine/index.js', () => ({
          * post-attack board pass too. Every attack here succeeds, so the flip is
          * unconditional.
          */
-        areas: {
-          ...state.areas,
+        areas: Object.assign([], state.areas, {
           [action.to]: { ...state.areas[action.to], owner: state.areas[action.from].owner },
-        },
+        }),
         history: [
           ...state.history,
           {
@@ -1130,12 +1129,14 @@ describe('GameController', () => {
       const { applyAction } = await import('../../src/engine/index.js');
       await controller.startNewGame({ playerCount: 2, spectator: false });
       controller.acceptMap();
-      // Arm the attack first, so a click that slips through would really attack.
+      // Arm the attack first, so a click that slips through would preview a target.
       controller.handleTerritoryClick(1);
       expect(store.getState().awaitingInput).toBe('selectTo');
       controller.openQuitConfirm();
 
       controller.handleTerritoryClick(2); // area 2 is an enemy neighbour of 1
+      expect(store.getState().attackPreview).toBeNull();
+      expect(store.getState().selectedTo).toBeNull();
 
       expect(applyAction).not.toHaveBeenCalledWith(
         expect.anything(),
@@ -1173,12 +1174,14 @@ describe('GameController', () => {
       const { applyAction } = await import('../../src/engine/index.js');
       await controller.startNewGame({ playerCount: 2, spectator: false });
       controller.acceptMap();
-      // Arm the attack first, so a click that slips through would really attack.
+      // Arm the attack first, so a click that slips through would preview a target.
       controller.handleTerritoryClick(1);
       expect(store.getState().awaitingInput).toBe('selectTo');
       controller.openRules();
 
       controller.handleTerritoryClick(2); // area 2 is an enemy neighbour of 1
+      expect(store.getState().attackPreview).toBeNull();
+      expect(store.getState().selectedTo).toBeNull();
 
       expect(applyAction).not.toHaveBeenCalledWith(
         expect.anything(),
@@ -1386,7 +1389,8 @@ describe('GameController', () => {
       await controller.startNewGame({ playerCount: 2, spectator: false });
       controller.acceptMap();
       controller.handleTerritoryClick(1); // pick the attacker
-      controller.handleTerritoryClick(2); // ...and the target: the roll starts
+      controller.handleTerritoryClick(2); // preview
+      controller.confirmAttack();
       await flushPromises();
       expect(renderer.battle.play).toHaveBeenCalled();
 
@@ -1402,6 +1406,68 @@ describe('GameController', () => {
       expect(store.getState().awaitingInput).toBeNull();
       expect(soundManager.play).not.toHaveBeenCalledWith('success');
       expect(renderer.playParticleEffect).not.toHaveBeenCalled();
+    });
+
+    it.each(['human', 'AI'])(
+      'a late %s roll cannot erase a preview on a new board',
+      async player => {
+        let finishBattle;
+        if (player === 'AI') {
+          finishBattle = await startAIBattle();
+        } else {
+          finishBattle = holdBattlePlay();
+          await controller.startNewGame({ playerCount: 2, spectator: false });
+          controller.acceptMap();
+          controller.handleTerritoryClick(1);
+          controller.handleTerritoryClick(2);
+          controller.confirmAttack();
+          expect(renderer.battle.play).toHaveBeenCalled();
+        }
+
+        await controller.startNewGame({ playerCount: 2, spectator: false });
+        controller.acceptMap();
+        controller.handleTerritoryClick(1);
+        controller.handleTerritoryClick(2);
+        const preview = store.getState().attackPreview;
+        expect(preview).toMatchObject({ from: 1, to: 2 });
+        const lateRoll = renderer.battle.play.mock.results.at(-1).value;
+        renderer.hexGrid.clearSelectionHighlights.mockClear();
+        renderer.update.mockClear();
+        finishBattle();
+        await flushPromises();
+        // The old game's roll really did finish, so the checks below are about its aftermath.
+        await expect(lateRoll).resolves.toBeUndefined();
+        expect(store.getState().attackPreview).toBe(preview);
+        expect(store.getState().awaitingInput).toBe('selectTo');
+        expect(renderer.hexGrid.clearSelectionHighlights).not.toHaveBeenCalled();
+        expect(renderer.playParticleEffect).not.toHaveBeenCalled();
+        // The guard runs before the reveal: the old ownership never reaches the new board.
+        expect(renderer.update).not.toHaveBeenCalled();
+      }
+    );
+
+    /*
+     * The live counterpart of the guard above. The engine commits an AI roll at
+     * once (the store and the dice read the new board), but the canvas keeps the
+     * board the dice were thrown on until both hands settle. The human path is
+     * pinned in tests/ui/GameOverlay.test.js.
+     */
+    it('reveals an AI attack on the board only after its dice settle', async () => {
+      const finishBattle = await startAIBattle();
+      const { gameState: rolled, battleResult } = store.getState();
+      expect(store.getState().animationPhase).toBe('battle');
+      expect(battleResult.before).not.toBe(rolled);
+      expect(renderer.update).not.toHaveBeenCalled();
+
+      finishBattle();
+      await flushPromises();
+
+      expect(renderer.update).toHaveBeenCalledTimes(1);
+      expect(renderer.update).toHaveBeenCalledWith(battleResult.before, rolled);
+      // The loop has rolled its next attack, still unrevealed; release it on the way out.
+      expect(renderer.battle.play).toHaveBeenCalledTimes(2);
+      controller.goToTitle();
+      await flushPromises();
     });
 
     it('abandoning the winning human attack mid-roll skips the game-over screen', async () => {
@@ -1420,6 +1486,7 @@ describe('GameController', () => {
       controller.acceptMap();
       controller.handleTerritoryClick(1);
       controller.handleTerritoryClick(2);
+      controller.confirmAttack();
       await flushPromises();
 
       controller.goToTitle();
@@ -1515,6 +1582,81 @@ describe('GameController', () => {
       expect(soundManager.play).not.toHaveBeenCalledWith('over');
     });
 
+    it.each(['celebration', 'battle', 'reinforcement'])(
+      'starts a new AI turn before an abandoned %s finishes and keeps its guard',
+      async animation => {
+        const { createGame, getValidMoves, applyAction } = await import(
+          '../../src/engine/index.js'
+        );
+        const { runAI } = await import('../../src/engine/AIAdapter.js');
+        let finishPrevious;
+        const defer = () =>
+          new Promise(resolve => {
+            finishPrevious = resolve;
+          });
+
+        if (animation === 'celebration') {
+          renderer.playCelebration.mockImplementationOnce(defer);
+          const finishBattle = await startAIBattle({ attackEndsGame: true });
+          finishBattle();
+          await flushPromises();
+        } else if (animation === 'battle') {
+          finishPrevious = await startAIBattle();
+          renderer.battle.cancel.mockImplementationOnce(() => {}); // delayed cancellation
+        } else {
+          const base = applyAction.getMockImplementation();
+          applyAction.mockImplementationOnce((state, action) => {
+            const next = base(state, action);
+            const areas = [...next.areas];
+            areas[1] = { ...areas[1], dice: 4 };
+            return { ...next, areas };
+          });
+          renderer.animateReinforcements.mockImplementationOnce(defer);
+          await controller.startNewGame({ playerCount: 2, spectator: true });
+          controller.acceptMap();
+        }
+        expect(finishPrevious).toBeTypeOf('function');
+        controller.goToTitle();
+        restoreOverrides();
+
+        // A new daily opens on seat 1. Keep its first battle in flight while
+        // the previous game's outstanding animation resolves.
+        const move = { from: 2, to: 1 };
+        override(createGame, () => makeGameState({ currentPlayerIndex: 1 }));
+        override(getValidMoves, () => [move]);
+        override(runAI, state => (state.history.length ? null : move));
+        runAI.mockClear();
+        const finishCurrent = holdBattlePlay();
+        await controller.startDailyGame('2026-09-07');
+        controller.acceptMap();
+        expect(runAI).toHaveBeenCalledTimes(1);
+        expect(store.getState().animationPhase).toBe('battle');
+        const currentBattle = store.getState().battleResult;
+
+        // From here until finishCurrent() nothing may draw: the new battle is still held.
+        renderer.update.mockClear();
+        finishPrevious();
+        await vi.advanceTimersByTimeAsync(150);
+        expect(store.getState().battleResult).toBe(currentBattle);
+        expect(store.getState().screen).toBe('playing');
+        expect(soundManager.play).not.toHaveBeenCalledWith('over');
+        // For 'battle' this is the AI loop's guard ahead of its reveal: the abandoned
+        // roll must not paint the old game's board over the new one.
+        expect(renderer.update).not.toHaveBeenCalled();
+
+        // A repeated start while the current battle is pending must be ignored.
+        controller.acceptMap();
+        expect(runAI).toHaveBeenCalledTimes(1);
+        finishCurrent();
+        await vi.advanceTimersByTimeAsync(150);
+        expect(store.getState().awaitingInput).toBe('selectFrom');
+        expect(store.getState().gameState.history.map(action => action.type)).toEqual([
+          'ATTACK',
+          'END_TURN',
+        ]);
+      }
+    );
+
     it('the next game after a mid-battle quit still runs its AI', async () => {
       const { runAI } = await import('../../src/engine/AIAdapter.js');
       await startAIBattle();
@@ -1522,7 +1664,7 @@ describe('GameController', () => {
       controller.goToTitle(); // cancel() releases the roll the AI loop is awaiting
       await flushPromises();
 
-      // A second game: its loop can only start if the first one let go of aiRunning.
+      // The second game should immediately run its own AI.
       override(runAI, () => null); // end the turn immediately this time
       renderer.battle.play.mockImplementation(async () => {});
       renderer.battle.cancel.mockImplementation(() => {});
@@ -1612,6 +1754,21 @@ describe('GameController', () => {
   });
 
   describe('goToReplay', () => {
+    it.each(['arena', 'tournament', 'onlineLeaderboard'])(
+      'returns to %s after watching',
+      origin => {
+        store.setState({ screen: origin });
+        controller.goToReplay({ actions: [] });
+        expect(store.getState().replayOrigin).toBe(origin);
+        controller.goBackFromReplay();
+        expect(store.getState()).toMatchObject({
+          screen: origin,
+          currentReplay: null,
+          replayOrigin: null,
+        });
+      }
+    );
+
     it('transitions to replay screen with replay data', () => {
       const fakeReplay = { version: 1, config: {}, actions: [], metadata: {} };
       controller.goToReplay(fakeReplay);
@@ -1674,6 +1831,77 @@ describe('GameController', () => {
 
       expect(renderer.drawMap).toHaveBeenCalledTimes(2);
       expect(renderer.update).not.toHaveBeenCalled();
+    });
+
+    it('restores the live board exactly once before spectating after a game-over replay', async () => {
+      await controller.startNewGame({ playerCount: 2, spectator: false });
+      const live = store.getState().gameState;
+      store.setState({
+        screen: 'gameOver',
+        humanEliminated: true,
+        currentReplay: { version: 1, config: {}, actions: [] },
+      });
+      controller.viewGameReplay();
+      controller.updateReplayBoard(stateA);
+      controller.updateReplayBoard(stateB);
+      renderer.drawMap.mockClear();
+      renderer.update.mockClear();
+
+      controller.goBackFromReplay();
+      expect(store.getState().screen).toBe('gameOver');
+      expect(store.getState().gameState).toBe(live);
+      expect(renderer.drawMap).toHaveBeenCalledTimes(1);
+      expect(renderer.drawMap).toHaveBeenCalledWith(live);
+      await controller.startSpectate();
+      expect(renderer.drawMap).toHaveBeenCalledTimes(1);
+      expect(renderer.update).toHaveBeenCalledWith(live, store.getState().gameState);
+    });
+
+    it('restores the board on Back even if a failed step invalidated the frame cache', () => {
+      const live = makeGameState();
+      store.setState({ screen: 'gameOver', gameState: live, currentReplay: {} });
+      controller.viewGameReplay();
+      controller.updateReplayBoard(stateA);
+      renderer.update.mockImplementationOnce(() => {
+        throw new Error('lost frame');
+      });
+      expect(() => controller.updateReplayBoard(stateB)).toThrow('Failed to render');
+      controller.goBackFromReplay();
+      expect(renderer.drawMap).toHaveBeenLastCalledWith(live);
+      expect(store.getState()).toMatchObject({ screen: 'gameOver', error: null });
+    });
+
+    it('leaves History after a failed redraw and requires a full board before Spectate', async () => {
+      await controller.startNewGame({ playerCount: 2, spectator: false });
+      const live = store.getState().gameState;
+      store.setState({ screen: 'gameOver', humanEliminated: true, currentReplay: {} });
+      controller.viewGameReplay();
+      controller.updateReplayBoard(stateA);
+      const fail = () => {
+        throw new Error('canvas unavailable');
+      };
+      renderer.drawMap.mockImplementationOnce(fail).mockImplementationOnce(fail);
+      controller.goBackFromReplay();
+      expect(store.getState()).toMatchObject({
+        screen: 'gameOver',
+        replayOrigin: null,
+        error: expect.stringContaining('redraw'),
+      });
+      await controller.startSpectate();
+      expect(store.getState()).toMatchObject({ screen: 'gameOver', humanEliminated: true });
+      expect(renderer.update).not.toHaveBeenCalled();
+      await controller.startSpectate();
+      expect(renderer.drawMap).toHaveBeenLastCalledWith(live);
+      expect(store.getState()).toMatchObject({ screen: 'playing', error: null });
+      expect(renderer.update).toHaveBeenCalledWith(live, store.getState().gameState);
+    });
+
+    it('skips restoring the map if Back was pressed before the replay drew a frame', () => {
+      store.setState({ screen: 'gameOver', gameState: makeGameState(), currentReplay: {} });
+      controller.viewGameReplay();
+      controller.goBackFromReplay();
+      expect(store.getState().screen).toBe('gameOver');
+      expect(renderer.drawMap).not.toHaveBeenCalled();
     });
 
     it('diffs each step against the previous one, not the first frame', () => {
@@ -1892,19 +2120,85 @@ describe('GameController', () => {
       expect(store.getState().selectedFrom).toBeNull();
     });
 
-    it('executes attack on valid target', async () => {
+    it('requires Roll dice when reselecting a target is turned off', async () => {
       const { applyAction } = await import('../../src/engine/index.js');
 
+      store.setState({ preferences: { rollOnReselect: 'off' } });
+      const before = store.getState();
       controller.handleTerritoryClick(1); // select from
-      controller.handleTerritoryClick(2); // select to (adjacent enemy)
+      controller.handleTerritoryClick(2); // preview
+      const preview = store.getState().attackPreview;
+      expect(store.getState()).toMatchObject({
+        awaitingInput: 'selectTo',
+        selectedFrom: 1,
+        selectedTo: 2,
+        animationPhase: 'idle',
+        battleResult: null,
+        candidateAreas: [2],
+        attackPreview: {
+          from: 1,
+          to: 2,
+          attacker: 0,
+          defender: 1,
+          attackerDice: 3,
+          defenderDice: 2,
+          currentReinforcements: 2,
+          projectedReinforcements: 3,
+        },
+      });
+      expect(renderer.hexGrid.setHighlight).toHaveBeenLastCalledWith('to', 2);
+      expect(renderer.hexGrid.candidatesUp).toBe(true);
+      // Repeated taps leave the very same preview available to the button.
+      controller.handleTerritoryClick(2);
+      expect(store.getState().attackPreview).toBe(preview);
+      expect(store.getState().gameState).toBe(before.gameState);
+      expect(store.getState().matchJournal).toBe(before.matchJournal);
+      expect(applyAction).not.toHaveBeenCalled();
+      expect(renderer.battle.play).not.toHaveBeenCalled();
+
+      controller.confirmAttack();
+      expect(store.getState().attackPreview).toBeNull();
 
       // Let animation complete
       await vi.runAllTimersAsync();
 
+      expect(applyAction).toHaveBeenCalledTimes(1);
       expect(applyAction).toHaveBeenCalledWith(
         expect.anything(),
         expect.objectContaining({ type: 'ATTACK', from: 1, to: 2 })
       );
+    });
+
+    it('compares legal targets while retaining every candidate, then rolls only the last one', async () => {
+      const { applyAction, getValidMoves } = await import('../../src/engine/index.js');
+      const gs = store.getState().gameState;
+      const areas = [...gs.areas, { size: 1, owner: 1, dice: 5, neighborAreaIds: [1] }];
+      areas[1] = { ...areas[1], neighborAreaIds: [2, 3, 4] };
+      store.setState({ gameState: { ...gs, areas } });
+      override(getValidMoves, () => [
+        { from: 1, to: 2 },
+        { from: 1, to: 4 },
+      ]);
+      controller.handleTerritoryClick(1);
+      controller.handleTerritoryClick(2);
+      const first = store.getState().attackPreview;
+      controller.handleTerritoryClick(4);
+      expect(store.getState()).toMatchObject({
+        candidateAreas: [2, 4],
+        selectedFrom: 1,
+        selectedTo: 4,
+        attackPreview: { from: 1, to: 4, defenderDice: 5 },
+      });
+      expect(store.getState().attackPreview.probability).toBeLessThan(first.probability);
+      expect(renderer.hexGrid.setHighlight).toHaveBeenLastCalledWith('to', 4);
+      expect(applyAction).not.toHaveBeenCalled();
+      await controller.handleTerritoryClick(4);
+      expect(applyAction).toHaveBeenCalledTimes(1);
+      expect(applyAction).toHaveBeenCalledWith(expect.anything(), {
+        type: 'ATTACK',
+        from: 1,
+        to: 4,
+      });
     });
 
     it('allows reselecting own territory during selectTo phase', async () => {
@@ -1916,7 +2210,7 @@ describe('GameController', () => {
       store.setState({
         gameState: {
           ...gs,
-          areas: { ...gs.areas, 3: { ...gs.areas[3], dice: 2 } },
+          areas: [...gs.areas.slice(0, 3), { ...gs.areas[3], dice: 2 }],
         },
       });
       override(getValidMoves, () => [
@@ -1927,9 +2221,13 @@ describe('GameController', () => {
       controller.handleTerritoryClick(1); // select from area 1
       expect(store.getState().selectedFrom).toBe(1);
 
+      controller.handleTerritoryClick(2);
+      expect(store.getState().attackPreview).toMatchObject({ from: 1, to: 2 });
       controller.handleTerritoryClick(3); // re-select own area 3 (now 2 dice)
       expect(store.getState().selectedFrom).toBe(3);
       expect(store.getState().awaitingInput).toBe('selectTo');
+      expect(store.getState().selectedTo).toBeNull();
+      expect(store.getState().attackPreview).toBeNull();
     });
 
     it('rejects non-adjacent target', () => {
@@ -1950,6 +2248,8 @@ describe('GameController', () => {
 
       // Should still be in selectTo phase, no attack executed
       expect(store.getState().awaitingInput).toBe('selectTo');
+      expect(store.getState().attackPreview).toBeNull();
+      expect(store.getState().selectedTo).toBeNull();
     });
 
     /*
@@ -1979,6 +2279,8 @@ describe('GameController', () => {
       controller.handleTerritoryClick(4); // adjacent, enemy — but not in the move list
 
       expect(applyAction).not.toHaveBeenCalled();
+      expect(store.getState().attackPreview).toBeNull();
+      expect(store.getState().selectedTo).toBeNull();
       expect(store.getState().awaitingInput).toBe('selectTo');
     });
 
@@ -2045,6 +2347,226 @@ describe('GameController', () => {
     });
   });
 
+  describe('attack preview controls', () => {
+    let applyAction, getValidMoves;
+    beforeEach(async () => {
+      ({ applyAction, getValidMoves } = await import('../../src/engine/index.js'));
+      await controller.startNewGame({ playerCount: 2, spectator: false });
+      controller.acceptMap();
+      controller.handleTerritoryClick(1);
+      controller.handleTerritoryClick(2);
+      expect(store.getState().attackPreview).toMatchObject({ from: 1, to: 2 });
+    });
+
+    it('spends the preview once on reselect, even if another tap or Roll dice follows', async () => {
+      const roll = controller.handleTerritoryClick(2);
+      expect(store.getState().attackPreview).toBeNull();
+      controller.handleTerritoryClick(2);
+      controller.confirmAttack();
+      await roll;
+      expect(applyAction).toHaveBeenCalledExactlyOnceWith(expect.anything(), {
+        type: 'ATTACK',
+        from: 1,
+        to: 2,
+      });
+    });
+
+    it('reads the current preference when reselecting, even before the store mirror updates', async () => {
+      let mode = 'off';
+      const managed = createGameController(store, renderer, soundManager, {
+        get: key => (key === 'rollOnReselect' ? mode : 'on'),
+        effectiveReducedMotion: () => true,
+      });
+      managed.handleTerritoryClick(1);
+      managed.handleTerritoryClick(2);
+      const preview = store.getState().attackPreview;
+      managed.handleTerritoryClick(2);
+      expect(applyAction).not.toHaveBeenCalled();
+      expect(store.getState().attackPreview).toBe(preview);
+      mode = 'on';
+      await managed.handleTerritoryClick(2);
+      expect(applyAction).toHaveBeenCalledOnce();
+    });
+
+    it.each([
+      { screen: 'title' },
+      { animationPhase: 'battle' },
+      { awaitingInput: null },
+      { humanPlayerIndex: null },
+      { humanPlayerIndex: 1 },
+      { quitConfirmOpen: true },
+      { rulesOpen: true },
+      { settingsOpen: true },
+    ])('does not roll when input is blocked by %o', blocked => {
+      store.setState(blocked);
+      controller.handleTerritoryClick(2);
+      controller.confirmAttack();
+      expect(applyAction).not.toHaveBeenCalled();
+      expect(renderer.battle.play).not.toHaveBeenCalled();
+      expect(store.getState().attackPreview).toMatchObject({ from: 1, to: 2 });
+    });
+
+    it.each([{ phase: 'gameOver' }, { currentPlayerIndex: 1 }])(
+      'does not roll or inspect the group on a non-playable board %o',
+      changes => {
+        store.setState({ gameState: { ...store.getState().gameState, ...changes } });
+        controller.confirmAttack();
+        expect(controller.toggleLargestGroup()).toBe(false);
+        expect(applyAction).not.toHaveBeenCalled();
+      }
+    );
+
+    it('invalidates a stale preview on reselect even if the move is legal on another board', () => {
+      store.setState({ gameState: makeGameState() });
+      controller.handleTerritoryClick(2);
+      expect(applyAction).not.toHaveBeenCalled();
+      expect(store.getState()).toMatchObject({
+        awaitingInput: 'selectFrom',
+        selectedFrom: null,
+        selectedTo: null,
+        attackPreview: null,
+      });
+    });
+
+    it('rechecks legality when rolling and returns to picking a source on rejection', () => {
+      override(getValidMoves, () => []);
+      controller.confirmAttack();
+      expect(applyAction).not.toHaveBeenCalled();
+      expect(store.getState()).toMatchObject({
+        awaitingInput: 'selectFrom',
+        attackPreview: null,
+        candidateAreas: [],
+        noValidMoves: true,
+      });
+    });
+
+    it('reselecting the source clears the target without spending the attack', () => {
+      controller.handleTerritoryClick(1);
+      controller.confirmAttack();
+      expect(applyAction).not.toHaveBeenCalled();
+      expect(store.getState()).toMatchObject({
+        awaitingInput: 'selectTo',
+        selectedFrom: 1,
+        selectedTo: null,
+        attackPreview: null,
+        candidateAreas: [2],
+      });
+      expect(renderer.hexGrid.setHighlight).toHaveBeenLastCalledWith('from', 1);
+    });
+
+    it('keeps the preview and confirmation available without board hints', async () => {
+      controller.cancelSelection();
+      store.setState({ preferences: { boardHints: 'off' } });
+      controller.handleTerritoryClick(1);
+      controller.handleTerritoryClick(2);
+      expect(store.getState().candidateAreas).toBeNull();
+      expect(renderer.hexGrid.candidatesUp).toBe(false);
+      expect(store.getState().attackPreview).toMatchObject({ from: 1, to: 2 });
+      await controller.confirmAttack();
+      expect(applyAction).toHaveBeenCalledTimes(1);
+      expect(store.getState().candidateAreas).toBeNull();
+    });
+
+    it('clears a visible preview and its outlines when the turn ends without a roll', () => {
+      renderer.hexGrid.setFocusHighlight(2);
+      store.setState({ focusedAreaId: 2 });
+      renderer.hexGrid.clearSelectionHighlights.mockClear();
+      controller.endHumanTurn();
+      controller.confirmAttack();
+      expect(applyAction).toHaveBeenCalledTimes(1);
+      expect(applyAction).toHaveBeenCalledWith(expect.anything(), { type: 'END_TURN' });
+      expect(store.getState()).toMatchObject({
+        attackPreview: null,
+        selectedFrom: null,
+        selectedTo: null,
+        candidateAreas: null,
+        focusedAreaId: 2,
+      });
+      expect(renderer.hexGrid.clearSelectionHighlights).toHaveBeenCalledTimes(1);
+      expect(renderer.hexGrid.focusUp).toBe(true);
+      expect(renderer.battle.play).not.toHaveBeenCalled();
+    });
+
+    it('suspends the preview during group inspection, restoring the exact selection and hints', () => {
+      const preview = store.getState().attackPreview;
+      store.setState({ focusedAreaId: 2 });
+      renderer.hexGrid.setFocusHighlight(2);
+      renderer.hexGrid.setHighlight.mockClear();
+      renderer.hexGrid.clearSelectionHighlights.mockClear();
+      expect(controller.toggleLargestGroup()).toBe(true);
+      expect(store.getState()).toMatchObject({
+        supplyGroup: { ids: [1, 3], links: [[1, 3]] },
+        candidateAreas: null,
+      });
+      expect(renderer.hexGrid.clearSelectionHighlights).toHaveBeenCalled();
+      expect(renderer.hexGrid.candidatesUp).toBe(false);
+      controller.handleTerritoryClick(1);
+      controller.handleTerritoryClick(2);
+      controller.confirmAttack();
+      expect(applyAction).not.toHaveBeenCalled();
+      expect(renderer.hexGrid.setHighlight).not.toHaveBeenCalled();
+
+      expect(controller.cancelSelection()).toBe(true);
+      expect(store.getState().supplyGroup).toBeNull();
+      expect(store.getState().attackPreview).toBe(preview);
+      expect(renderer.hexGrid.setHighlight.mock.calls).toEqual([
+        ['from', 1],
+        ['to', 2],
+      ]);
+      expect(renderer.hexGrid.setCandidateHighlights).toHaveBeenLastCalledWith([2], 'target');
+      expect(renderer.hexGrid.focusUp).toBe(true);
+      expect(store.getState().focusedAreaId).toBe(2);
+
+      expect(controller.cancelSelection()).toBe(true);
+      expect(store.getState().attackPreview).toBeNull();
+      expect(controller.cancelSelection()).toBe(false);
+    });
+
+    it('water closes the group, then drops the attack, and the group can open without a source', () => {
+      controller.toggleLargestGroup();
+      controller.handleTerritoryClick(0);
+      expect(store.getState().supplyGroup).toBeNull();
+      expect(store.getState().attackPreview).toMatchObject({ from: 1, to: 2 });
+      controller.handleTerritoryClick(0);
+      controller.confirmAttack();
+      expect(applyAction).not.toHaveBeenCalled();
+      expect(store.getState()).toMatchObject({
+        selectedFrom: null,
+        selectedTo: null,
+        attackPreview: null,
+      });
+      expect(controller.toggleLargestGroup()).toBe(true);
+      expect(store.getState().supplyGroup.ids).toEqual([1, 3]);
+      expect(controller.toggleLargestGroup()).toBe(true);
+      expect(store.getState()).toMatchObject({ supplyGroup: null, candidateAreas: [1] });
+    });
+
+    it.each(['endHumanTurn', 'goToTitle', 'startSpectate', 'startNewGame'])(
+      'discards the group and the underlying attack on %s',
+      async action => {
+        controller.toggleLargestGroup();
+        if (action === 'startNewGame') {
+          await controller.startNewGame({ playerCount: 2, spectator: false });
+        } else {
+          await controller[action]();
+        }
+        expect(store.getState()).toMatchObject({
+          selectedFrom: null,
+          selectedTo: null,
+          attackPreview: null,
+          supplyGroup: null,
+          awaitingInput: null,
+        });
+        controller.confirmAttack();
+        expect(controller.toggleLargestGroup()).toBe(false);
+        expect(applyAction).not.toHaveBeenCalledWith(
+          expect.anything(),
+          expect.objectContaining({ type: 'ATTACK' })
+        );
+      }
+    );
+  });
+
   /*
    * -----------------------------------------------------------------------
    * cancelSelection (#211 follow-up 16)
@@ -2067,9 +2589,8 @@ describe('GameController', () => {
       expect(store.getState().awaitingInput).toBe('selectTo'); // a real selection to cancel
       renderer.hexGrid.clearSelectionHighlights.mockClear();
       renderer.hexGrid.setCandidateHighlights.mockClear();
-      // Seeded: no reachable path leaves a target behind (the post-attack seam
-      // clears it), so the pin is that the shared body clears it regardless.
-      store.setState({ selectedTo: 2 });
+      controller.handleTerritoryClick(2);
+      expect(store.getState().attackPreview).toMatchObject({ from: 1, to: 2 });
 
       expect(controller.cancelSelection()).toBe(true);
 
@@ -2168,24 +2689,33 @@ describe('GameController', () => {
       // A third seat, with a territory of its own next door to the human's area 1.
       const gs = store.getState().gameState;
       store.setState({
+        aiSpeed: 4,
+        preferences: { animationSpeed: 2, reducedMotion: 'on' },
         gameState: {
           ...gs,
           turnOrder: [0, 1, 2],
-          areas: {
-            ...gs.areas,
-            1: { ...gs.areas[1], neighborAreaIds: [2, 3, 4] },
-            4: { owner: 2, dice: 2, neighborAreaIds: [1] },
-          },
+          areas: [
+            gs.areas[0],
+            { ...gs.areas[1], neighborAreaIds: [2, 3, 4] },
+            gs.areas[2],
+            gs.areas[3],
+            { size: 1, owner: 2, dice: 2, neighborAreaIds: [1] },
+          ],
           players: [...gs.players, { id: 2, alive: true, territoryCount: 1 }],
         },
       });
       override(getValidMoves, () => [{ from: 1, to: 4, attackerDice: 3, defenderDice: 2 }]);
 
       controller.handleTerritoryClick(1); // the human's area 1...
-      await controller.handleTerritoryClick(4); // ...onto seat 2's area 4
+      controller.handleTerritoryClick(4); // preview
+      await controller.confirmAttack();
       await vi.runAllTimersAsync();
 
       expect(seen.value).toMatchObject({ attacker: 0, defender: 2, success: true });
+      expect(renderer.battle.play).toHaveBeenCalledWith(expect.any(Object), 0, 2, {
+        speed: 2,
+        reducedMotion: true,
+      });
     });
 
     it('records them for an AI attack too', async () => {
@@ -2206,6 +2736,7 @@ describe('GameController', () => {
       const seen = captureRollingResult();
 
       await controller.startNewGame({ playerCount: 2, spectator: false });
+      store.setState({ aiSpeed: 4, preferences: { animationSpeed: 2, reducedMotion: 'on' } });
       controller.acceptMap();
       controller.endHumanTurn(); // hands over to player 1, which attacks 2 -> 1
       await vi.runAllTimersAsync();
@@ -2213,6 +2744,10 @@ describe('GameController', () => {
 
       expect(renderer.battle.play).toHaveBeenCalled(); // the attack really animated
       expect(seen.value).toMatchObject({ attacker: 1, defender: 0, success: true });
+      expect(renderer.battle.play).toHaveBeenCalledWith(expect.any(Object), 1, 0, {
+        speed: 8,
+        reducedMotion: true,
+      });
     });
   });
 
@@ -2230,7 +2765,8 @@ describe('GameController', () => {
       controller.handleTerritoryClick(1); // select from
       expect(store.getState().awaitingInput).toBe('selectTo');
 
-      controller.handleTerritoryClick(2); // trigger attack
+      controller.handleTerritoryClick(2); // preview
+      controller.confirmAttack();
 
       // awaitingInput should be null immediately (before animation completes)
       expect(store.getState().awaitingInput).toBeNull();
@@ -2243,20 +2779,22 @@ describe('GameController', () => {
       expect(store.getState().awaitingInput).toBe('selectFrom');
     });
 
-    it('blocks second click during animation', async () => {
+    it('blocks clicks and repeated confirmation during animation', async () => {
       const { applyAction } = await import('../../src/engine/index.js');
 
       await controller.startNewGame({ playerCount: 2, spectator: false });
       controller.acceptMap();
 
       controller.handleTerritoryClick(1); // select from
-      controller.handleTerritoryClick(2); // trigger attack
+      controller.handleTerritoryClick(2); // preview
+      controller.confirmAttack();
 
       applyAction.mockClear();
 
       // Second click while animation is playing — should be blocked
       controller.handleTerritoryClick(1);
       controller.handleTerritoryClick(2);
+      controller.confirmAttack();
 
       expect(applyAction).not.toHaveBeenCalledWith(
         expect.anything(),
@@ -2372,7 +2910,8 @@ describe('GameController', () => {
       });
 
       controller.handleTerritoryClick(1); // select from
-      controller.handleTerritoryClick(2); // select to — will fail
+      controller.handleTerritoryClick(2); // preview
+      controller.confirmAttack();
 
       await vi.runAllTimersAsync();
 
@@ -2518,10 +3057,11 @@ describe('GameController', () => {
       });
 
       controller.handleTerritoryClick(1); // select from
-      controller.handleTerritoryClick(2); // attack — triggers game over
+      controller.handleTerritoryClick(2); // preview
+      controller.confirmAttack();
 
       /*
-       * executeAttack is async (fire-and-forget from handleTerritoryClick).
+       * The confirmed attack finishes asynchronously.
        * Flush multiple rounds: timers and microtasks interleave.
        */
       for (let i = 0; i < 3; i++) {
@@ -2983,6 +3523,7 @@ describe('GameController', () => {
 
       controller.handleTerritoryClick(1);
       controller.handleTerritoryClick(2);
+      controller.confirmAttack();
 
       for (let i = 0; i < 3; i++) {
         await vi.runAllTimersAsync();
@@ -3026,6 +3567,7 @@ describe('GameController', () => {
 
       controller.handleTerritoryClick(1);
       controller.handleTerritoryClick(2);
+      controller.confirmAttack();
 
       for (let i = 0; i < 3; i++) {
         await vi.runAllTimersAsync();
@@ -3045,6 +3587,7 @@ describe('GameController', () => {
       // Default applyAction mock returns success for ATTACK
       controller.handleTerritoryClick(1);
       controller.handleTerritoryClick(2);
+      controller.confirmAttack();
 
       for (let i = 0; i < 3; i++) {
         await vi.runAllTimersAsync();
@@ -3065,16 +3608,18 @@ describe('GameController', () => {
       store.setState({
         gameState: {
           ...gs,
-          areas: {
-            ...gs.areas,
-            1: { ...gs.areas[1], dice: 6 },
-            2: { ...gs.areas[2], dice: 5 },
-          },
+          areas: [
+            gs.areas[0],
+            { ...gs.areas[1], dice: 6 },
+            { ...gs.areas[2], dice: 5 },
+            gs.areas[3],
+          ],
         },
       });
 
       controller.handleTerritoryClick(1);
       controller.handleTerritoryClick(2);
+      controller.confirmAttack();
 
       for (let i = 0; i < 3; i++) {
         await vi.runAllTimersAsync();
@@ -3094,16 +3639,18 @@ describe('GameController', () => {
       store.setState({
         gameState: {
           ...gs,
-          areas: {
-            ...gs.areas,
-            1: { ...gs.areas[1], dice: 6 },
-            2: { ...gs.areas[2], dice: 5 },
-          },
+          areas: [
+            gs.areas[0],
+            { ...gs.areas[1], dice: 6 },
+            { ...gs.areas[2], dice: 5 },
+            gs.areas[3],
+          ],
         },
       });
 
       controller.handleTerritoryClick(1);
       controller.handleTerritoryClick(2);
+      controller.confirmAttack();
 
       for (let i = 0; i < 3; i++) {
         await vi.runAllTimersAsync();
@@ -3125,11 +3672,12 @@ describe('GameController', () => {
       store.setState({
         gameState: {
           ...gs,
-          areas: {
-            ...gs.areas,
-            1: { ...gs.areas[1], dice: 6 },
-            2: { ...gs.areas[2], dice: 5 },
-          },
+          areas: [
+            gs.areas[0],
+            { ...gs.areas[1], dice: 6 },
+            { ...gs.areas[2], dice: 5 },
+            gs.areas[3],
+          ],
         },
       });
 
@@ -3142,6 +3690,7 @@ describe('GameController', () => {
       try {
         controller.handleTerritoryClick(1);
         controller.handleTerritoryClick(2);
+        controller.confirmAttack();
 
         for (let i = 0; i < 3; i++) {
           await vi.runAllTimersAsync();
@@ -3168,11 +3717,12 @@ describe('GameController', () => {
       store.setState({
         gameState: {
           ...gs,
-          areas: {
-            ...gs.areas,
-            1: { ...gs.areas[1], dice: 6 },
-            2: { ...gs.areas[2], dice: 5 },
-          },
+          areas: [
+            gs.areas[0],
+            { ...gs.areas[1], dice: 6 },
+            { ...gs.areas[2], dice: 5 },
+            gs.areas[3],
+          ],
         },
       });
 
@@ -3183,6 +3733,7 @@ describe('GameController', () => {
       try {
         controller.handleTerritoryClick(1);
         controller.handleTerritoryClick(2);
+        controller.confirmAttack();
 
         for (let i = 0; i < 3; i++) {
           await vi.runAllTimersAsync();
@@ -3324,9 +3875,12 @@ describe('GameController', () => {
     it('narrows to the reachable enemies once a source is picked', async () => {
       await startPlaying();
       renderer.hexGrid.setCandidateHighlights.mockClear();
+      getValidMoves.mockClear();
 
       controller.handleTerritoryClick(1);
 
+      // Source legality, candidates and noValidMoves share one move list.
+      expect(getValidMoves).toHaveBeenCalledTimes(1);
       expect(store.getState().candidateAreas).toEqual([2, 3]);
       expect(renderer.hexGrid.setCandidateHighlights).toHaveBeenLastCalledWith([2, 3], 'target');
       /*
@@ -3402,7 +3956,8 @@ describe('GameController', () => {
       await startPlaying();
       controller.handleTerritoryClick(1);
 
-      const attack = controller.handleTerritoryClick(2);
+      controller.handleTerritoryClick(2);
+      const attack = controller.confirmAttack();
       // Mid-animation: input is blocked, so nothing is on offer.
       expect(store.getState().candidateAreas).toBeNull();
 
@@ -3605,7 +4160,8 @@ describe('GameController', () => {
       await playingWithFocus();
 
       controller.handleTerritoryClick(1); // source
-      await controller.handleTerritoryClick(2); // target — attack resolves
+      controller.handleTerritoryClick(2); // preview
+      await controller.confirmAttack();
       await vi.runAllTimersAsync();
       await flushPromises();
 
@@ -3620,7 +4176,8 @@ describe('GameController', () => {
       });
 
       controller.handleTerritoryClick(1);
-      await controller.handleTerritoryClick(2);
+      controller.handleTerritoryClick(2);
+      await controller.confirmAttack();
       await vi.runAllTimersAsync();
 
       expect(store.getState().selectedFrom).toBeNull(); // the catch path really ran
@@ -3713,19 +4270,7 @@ describe('GameController', () => {
       expect(renderer.battle.play).toHaveBeenCalled(); // the AI attack is mid-roll
       renderer.hexGrid.clearSelectionHighlights.mockClear();
 
-      /*
-       * A new game started mid-animation aborts the AI loop without going
-       * through goToTitle, so two clears run: startNewGame's own — which nulls
-       * the store id AND takes the ring down, paired in the one function — and
-       * the loop's aborted-cleanup at the top of the next iteration, which
-       * clears only the selection. So the ring ends down because the seam that
-       * owns it put it down, not because the cleanup wiped it.
-       *
-       * Reverting the cleanup to clearHighlights() would still leave the same
-       * end state, and that is fine: its clearSelectionHighlights() is
-       * uniformity across every aiAborted route, not a behaviour this test can
-       * observe. `clearHighlights not called` is what pins that shape.
-       */
+      // A new game owns both clears. The old loop must never touch its focus.
       await controller.startNewGame({ playerCount: 2, spectator: false });
       finishBattle();
       await vi.runAllTimersAsync();

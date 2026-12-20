@@ -24,9 +24,8 @@
  *
  * That is also why the group's NAME carries the key instructions. ARIA asks the
  * author of an `application` region to supply them, precisely because the
- * reader has stopped mediating the keys — and here they are load-bearing: every
- * territory the human does not own is `tabindex="-1"`, so under NVDA or JAWS
- * the arrows are the only way to reach an attack target. A reader speaks the
+ * reader has stopped mediating the keys. The arrows reach neighbors and
+ * Tab can reach any eligible target when choosing whom to attack. A reader speaks the
  * group's name when focus first enters it and not again on a button → button
  * move inside it, which is the one place instructions can live without being
  * read out on every step.
@@ -40,15 +39,14 @@
  * outlines for this when the hints are on; without the clause the only way to
  * find out that Enter does nothing here is to press it.
  *
- * DOM order IS the tab order: App renders this component between GameHUD and
- * GameOverlay, giving settings die → QUIT → RULES → own territories ascending →
- * END TURN (#201, #211). The browser walks it natively — nothing in the
- * controller touches Tab any more.
+ * DOM order IS the tab order. A preview makes the target the board's single
+ * tab stop, so Tab from that territory goes straight to Roll dice, and
+ * Shift+Tab returns to the target. Arrows move to neighbors. The
+ * browser walks this natively — nothing in the controller touches Tab.
  *
- * `tabindex` is 0 only on the human's own territories, and only on the human's
- * turn (the same condition that mounts END TURN); everything else is -1, which
- * is reachable by the arrow keys but never by Tab — standard composite-widget
- * behaviour. The buttons themselves never unmount for a turn change or a change
+ * Otherwise Tab visits owned territories and, after selecting a source,
+ * every eligible target. A turn can have more neighbors than arrow keys.
+ * The buttons themselves never unmount for a turn change or a change
  * of owner: an element that unmounts while focused drops focus to `<body>` —
  * Chromium fires a focusout on the way out, Firefox and jsdom fire nothing, so
  * nothing can be relied on to react — whereas a `tabindex="-1"` element keeps
@@ -71,6 +69,7 @@
  * @module ui/BoardFocus
  */
 
+import { visibleBoard } from '../store/GameStore.js';
 import { useGameStore } from './hooks/useGameStore.js';
 import { spokenName, diceCount } from './spokenName.js';
 import { areaElementId } from '../controller/KeyboardController.js';
@@ -83,6 +82,16 @@ import { areaElementId } from '../controller/KeyboardController.js';
  * is a pure query over a state object, no different from reading `area.dice`.
  */
 import { getValidMoves } from '../engine/StateManager.js';
+
+/**
+ * @typedef {Object} BoardDescription
+ * @property {number | null} selectedFrom
+ * @property {number | null} previewTarget
+ * @property {boolean} rolling
+ * @property {Set<number> | null} inspectedGroup
+ * @property {Set<number>} sources
+ * @property {Set<number>} targets
+ */
 
 /**
  * What the board's own rules say about this territory right now, as the last
@@ -102,23 +111,24 @@ import { getValidMoves } from '../engine/StateManager.js';
  * @param {number} id - Area id
  * @param {import('../engine/types.js').Area} area
  * @param {boolean} isMine - The territory belongs to the human seat
- * @param {{ selectedFrom: number | null, sources: Set<number>, targets: Set<number> } | null} board
- *   This turn's move list, folded into two sets — or null on an AI's turn, when
- *   none of it is the player's to act on.
+ * @param {BoardDescription | null} board
+ *   This turn's move list, folded into the source and target sets, plus the
+ *   selected source, previewed target, rolling flag and inspected largest group —
+ *   or null on an AI's turn, when none of it is the player's to act on.
  * @returns {string | null}
  */
 function boardStateClause(id, area, isMine, board) {
   if (!board) return null;
+  if (board.inspectedGroup) {
+    return board.inspectedGroup.has(id) ? 'in your largest connected group' : null;
+  }
 
-  /*
-   * Target mode is keyed on the selection, not on `awaitingInput`: picking a
-   * source is what changed what every other territory MEANS, and awaitingInput
-   * is null for the length of the battle animation with the selection still
-   * standing. Keying on it would rewrite every name once more per attack — on
-   * the `setState({ awaitingInput: null })` that opens executeAttack, a render
-   * this component otherwise sits out — and would do it mid-animation, under a
-   * focus the player has parked.
-   */
+  if (board.rolling) {
+    if (id === board.selectedFrom) return 'attacking';
+    if (id === board.previewTarget) return 'defending';
+    return null;
+  }
+
   const targetMode = board.selectedFrom != null;
 
   if (isMine) {
@@ -130,6 +140,7 @@ function boardStateClause(id, area, isMine, board) {
   }
 
   if (!targetMode) return null;
+  if (id === board.previewTarget) return 'selected target';
   return board.targets.has(id) ? 'valid target' : 'not a valid target';
 }
 
@@ -148,7 +159,7 @@ function boardStateClause(id, area, isMine, board) {
  * @param {import('../engine/types.js').Area} area
  * @param {number} humanPlayerIndex
  * @param {string[] | undefined} playerNames
- * @param {{ selectedFrom: number | null, sources: Set<number>, targets: Set<number> } | null} board
+ * @param {BoardDescription | null} board
  * @returns {string}
  */
 function areaLabel(id, area, humanPlayerIndex, playerNames, board) {
@@ -179,10 +190,15 @@ function areaLabel(id, area, humanPlayerIndex, playerNames, board) {
  * @param {(areaId: number) => void} props.onSelect - Activation, same entry point as a board click
  */
 export function BoardFocus({ store, onSelect }) {
-  const gameState = useGameStore(store, s => s.gameState);
+  const gameState = useGameStore(store, visibleBoard);
   const humanPlayerIndex = useGameStore(store, s => s.humanPlayerIndex);
   const playerNames = useGameStore(store, s => s.playerNames);
   const selectedFrom = useGameStore(store, s => s.selectedFrom);
+  const rolling = useGameStore(store, s => s.animationPhase === 'battle');
+  const previewTarget = useGameStore(store, s =>
+    s.animationPhase === 'battle' ? s.selectedTo : (s.attackPreview?.to ?? null)
+  );
+  const supplyGroup = useGameStore(store, s => s.supplyGroup);
 
   // A spectator has no keyboard board — the same seat check KeyboardController bails on (`=== null`
   // there; `== null` here also covers an unset seat) — and without a game there is nothing to
@@ -212,10 +228,14 @@ export function BoardFocus({ store, onSelect }) {
    * honest answer where the move list cannot be asked for: say nothing.
    */
   const describeBoard = isHumanTurn && Array.isArray(areas);
-  const moves = describeBoard ? getValidMoves(gameState) : [];
+  const suspended = rolling || Boolean(supplyGroup);
+  const moves = describeBoard && !suspended ? getValidMoves(gameState) : [];
   const board = describeBoard
     ? {
         selectedFrom,
+        previewTarget,
+        rolling,
+        inspectedGroup: supplyGroup ? new Set(supplyGroup.ids) : null,
         sources: new Set(moves.map(m => m.from)),
         targets: new Set(moves.filter(m => m.from === selectedFrom).map(m => m.to)),
       }
@@ -233,13 +253,21 @@ export function BoardFocus({ store, onSelect }) {
   for (let a = 1; a < (areas.length || Object.keys(areas).length + 1); a++) {
     const area = areas[a];
     if (!area || area.size === 0) continue;
+    // A source can have more neighbors than there are arrow directions.
+    // Include every legal target in the native tab order, then make the
+    // previewed target the last stop before Roll dice.
+    const tabStop =
+      previewTarget != null && !supplyGroup
+        ? a === previewTarget
+        : area.owner === humanPlayerIndex || board?.targets.has(a);
     buttons.push(
       <button
         type="button"
         key={a}
         id={areaElementId(a)}
-        tabIndex={isHumanTurn && area.owner === humanPlayerIndex ? 0 : -1}
-        onClick={() => onSelect(a)}
+        tabIndex={isHumanTurn && tabStop ? 0 : -1}
+        aria-disabled={suspended || undefined}
+        onClick={suspended ? undefined : () => onSelect(a)}
       >
         {areaLabel(a, area, humanPlayerIndex, playerNames, board)}
       </button>
@@ -249,7 +277,15 @@ export function BoardFocus({ store, onSelect }) {
   return (
     <div
       role="application"
-      aria-label="Game board. Arrow keys move between territories, Enter attacks, E ends your turn"
+      onKeyDown={event => {
+        // Holding a key through the preview must never confirm an attack.
+        if (event.repeat && (event.key === 'Enter' || event.key === ' ')) event.preventDefault();
+      }}
+      aria-label={
+        supplyGroup
+          ? 'Game board. Arrow keys explore your largest connected group. Escape returns to play.'
+          : 'Game board. Arrow keys move between territories. Enter selects a source or previews a target. Tab to Roll dice to attack. E ends your turn.'
+      }
       className="sr-only"
     >
       {buttons}

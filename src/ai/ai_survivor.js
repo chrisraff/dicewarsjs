@@ -12,14 +12,14 @@
  *
  * Runs as just another modern bot — `(BotState) => { from, to } | null` — over the
  * shared EdgePolicyNet + synchronous pure-JS forward pass (`bcForward.js`) and the v2
- * observation encoder. `makeBC`'s encoder-version guard validates the weights at import
+ * observation encoder. `makePolicyBot`'s encoder-version guard validates the weights at import
  * time. The exported symbol in `survivorPolicyWeights.js` is named `BC_POLICY` (same
  * exporter for every net); we alias it to `SURVIVOR_POLICY` so the source reads honestly.
  *
  * @module ai/ai_survivor
  */
 
-import { makeBC } from './ai_bc.js';
+import { makePolicyBot } from './makePolicyBot.js';
 import { BC_POLICY as SURVIVOR_POLICY } from './survivorPolicyWeights.js';
 
 /**
@@ -27,6 +27,6 @@ import { BC_POLICY as SURVIVOR_POLICY } from './survivorPolicyWeights.js';
  * @param {import('../arena/types.js').BotState} botState
  * @returns {{ from: number, to: number } | null} An attack, or null to end the turn.
  */
-export const ai_survivor = makeBC({ policy: SURVIVOR_POLICY });
+export const ai_survivor = makePolicyBot({ policy: SURVIVOR_POLICY });
 
 export default ai_survivor;

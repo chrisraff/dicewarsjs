@@ -1,37 +1,47 @@
 /**
  * Battle Animation
  *
- * Animated dice combat display using PixiJS. Inspired by the legacy
- * `battle_dice()` function in main.js. Vertical bounce physics (gravity,
- * bounce count) are faithfully ported; horizontal movement uses a
- * decelerating velocity model instead of the original's accelerating offsets.
- *
- * Dice fly in from opposite sides, bounce, then settle showing their
- * final values and running totals.
+ * Each side rolls in its own row in the preview dock. Dice bounce with the
+ * original gravity and settle in fixed slots so all eight faces remain
+ * readable. With reduced motion the final rolls appear immediately.
  *
  * @module renderer/BattleAnimation
  */
 
 import { Container, Graphics, Text } from 'pixi.js';
-import { PLAYER_COLORS, COLORBLIND_PLAYER_COLORS, BASE_WIDTH } from './constants.js';
 import { getPipPositions } from './dicePips.js';
+import { stackColors } from './stackArt.js';
+import { getTheme } from './themes.js';
 
-const BG_ALPHA = 0.8;
-const BG_HEIGHT = 200;
+const PANEL_HEIGHT = 98;
+const LABEL_WIDTH = 80;
+const TOTAL_WIDTH = 64;
+const ROW_OFFSET = 22;
 const DIE_SIZE = 24;
 const DIE_GAP = 30;
+const PIPS = Array.from({ length: 7 }, (_, value) =>
+  value ? getPipPositions(value, DIE_SIZE * 0.25) : []
+);
 const GRAVITY = 3;
 const BOUNCE_REDUCTION = 3;
 const MAX_BOUNCES = 2;
 const INITIAL_UP_MAX = 22;
 const SETTLE_FRAMES = 15;
 
+function hasFaces(roll) {
+  return (
+    Array.isArray(roll?.values) &&
+    roll.values.length > 0 &&
+    roll.values.every(face => Number.isInteger(face) && face >= 1 && face <= 6)
+  );
+}
+
 /**
  * Create a battle animation manager.
  *
  * @param {import('pixi.js').Application} app - PixiJS app (for ticker)
  * @returns {{ play: Function, cancel: Function, destroy: Function, container: Container,
- *   setColorBlindMode: Function }}
+ *   setColorBlindMode: Function, setTheme: Function, setViewport: Function }}
  */
 export function createBattleAnimation(app) {
   const container = new Container();
@@ -44,14 +54,39 @@ export function createBattleAnimation(app) {
   let activeTick = null;
   /** @type {boolean} Color-blind mode */
   let colorBlindMode = false;
-
-  function getPlayerColor(index) {
-    const palette = colorBlindMode ? COLORBLIND_PLAYER_COLORS : PLAYER_COLORS;
-    return palette[index % palette.length];
-  }
+  let theme = getTheme('dark');
+  let viewport = null;
+  let inDock = false;
+  let panelWidth = 0;
 
   function setColorBlindMode(enabled) {
     colorBlindMode = enabled;
+  }
+
+  function setTheme(nextTheme) {
+    theme = nextTheme;
+  }
+
+  // The animation is a stage sibling of the board and uses screen pixels.
+  // A resize only moves its parent transform, leaving the roll in flight.
+  function placePanel() {
+    const { left = 0, top = 0, width, height } = viewport ?? app.screen;
+    const inset = inDock ? 0 : Math.min(12, width * 0.05, height * 0.05);
+    const scale = Math.min(
+      1,
+      (width - 2 * inset) / panelWidth,
+      (height - 2 * inset) / PANEL_HEIGHT
+    );
+    container.scale.set(scale);
+    container.x = left + width / 2;
+    container.y = inDock ? top + height / 2 : top + height - inset - (PANEL_HEIGHT / 2) * scale;
+  }
+
+  /** The regular board viewport is the fallback until the roll slot mounts. */
+  function setViewport(rect, dock = false) {
+    inDock = dock;
+    viewport = rect;
+    if (container.visible) placePanel();
   }
 
   /*
@@ -74,12 +109,14 @@ export function createBattleAnimation(app) {
    * @param {number} defenderPlayerIndex - Player index of defender
    * @param {Object} [options]
    * @param {number} [options.speed=1] - Speed multiplier
+   * @param {boolean} [options.reducedMotion=false] - Show only the settled result
    * @returns {Promise<void>}
    */
   function play(battleResult, attackerPlayerIndex, defenderPlayerIndex, options = {}) {
     const speed = options.speed || 1;
+    const reducedMotion = options.reducedMotion ?? false;
 
-    if (!battleResult?.attackerRoll?.values || !battleResult?.defenderRoll?.values) {
+    if (!hasFaces(battleResult?.attackerRoll) || !hasFaces(battleResult?.defenderRoll)) {
       /*
        * Nothing to roll. Go out through cancel() rather than just hiding the
        * container: a roll already in flight owns a ticker callback and an
@@ -91,95 +128,66 @@ export function createBattleAnimation(app) {
       return Promise.resolve();
     }
 
-    // Resolve any pending animation, and take its ticker callback off the
-    // ticker — left on, it would keep running against the dice this play is
-    // about to dispose.
-    if (activeTick) {
-      app.ticker.remove(activeTick);
-      activeTick = null;
-    }
-    if (pendingResolve) pendingResolve();
+    // Release the previous caller and detach its ticker before replacing the dice.
+    if (pendingResolve) cancel();
 
     return new Promise(resolve => {
       pendingResolve = resolve;
-      // Clear previous
-      disposeChildren();
       container.visible = true;
 
-      // Position at center-bottom of game area
-      container.x = BASE_WIDTH / 2;
-      container.y = BASE_WIDTH * 0.7;
-
-      // Background
+      // Luck rolls contain dropped dice too. Only the kept faces score.
+      const { attackerRoll, defenderRoll, success } = battleResult;
+      const slots = Math.max(3, attackerRoll.values.length, defenderRoll.values.length);
+      panelWidth = LABEL_WIDTH + slots * DIE_GAP + TOTAL_WIDTH;
+      placePanel();
+      const left = -panelWidth / 2;
+      const totalX = panelWidth / 2 - TOTAL_WIDTH / 2;
       const bg = new Graphics();
-      bg.rect(-BASE_WIDTH / 2, -BG_HEIGHT / 2, BASE_WIDTH, BG_HEIGHT);
-      bg.fill({ color: 0xffffff, alpha: BG_ALPHA });
+      bg.roundRect(left, -PANEL_HEIGHT / 2, panelWidth, PANEL_HEIGHT, 16)
+        .fill({ color: theme.uiTableBase, alpha: 0.96 })
+        .stroke({ color: theme.uiTableRim, width: 1.5 });
+      bg.rect(left + 12, -0.5, panelWidth - 24, 1).fill({ color: theme.uiTableRim, alpha: 0.55 });
       container.addChild(bg);
 
-      const atkRoll = battleResult.attackerRoll;
-      const defRoll = battleResult.defenderRoll;
-      const atkValues = atkRoll.values;
-      const defValues = defRoll.values;
+      // A frame around the winning total also distinguishes a defended tie.
+      const winner = new Graphics();
+      winner
+        .roundRect(totalX - 24, (success ? -ROW_OFFSET : ROW_OFFSET) - 18, 48, 36, 10)
+        .fill({ color: theme.uiTableGold, alpha: 0.14 })
+        .stroke({ color: theme.uiTableGold, width: 2 });
+      winner.visible = reducedMotion;
+      container.addChild(winner);
 
-      // Create dice objects for both sides
-      const atkDice = createDiceSet(atkValues, getPlayerColor(attackerPlayerIndex), -1);
-      const defDice = createDiceSet(defValues, getPlayerColor(defenderPlayerIndex), 1);
+      function addRow(label, roll, playerIndex, side) {
+        const y = side * ROW_OFFSET;
+        const colors = stackColors(playerIndex, colorBlindMode);
+        const dice = createDiceSet(roll.values, colors, left + LABEL_WIDTH, side, reducedMotion);
+        for (const d of dice) container.addChild(d.gfx);
+        container.addChild(createText(label, left + LABEL_WIDTH / 2, y, 15, theme.uiTableMuted));
+        const total = createText(roll.total, totalX, y, 32, theme.uiText);
+        total.visible = reducedMotion;
+        container.addChild(total);
+        return { dice, total };
+      }
+      const attack = addRow('ATTACK', attackerRoll, attackerPlayerIndex, -1);
+      const defense = addRow('DEFENSE', defenderRoll, defenderPlayerIndex, 1);
 
-      for (const d of atkDice) container.addChild(d.gfx);
-      for (const d of defDice) container.addChild(d.gfx);
-
-      // Totals text (hidden initially)
-      const atkTotalText = createTotalText(atkRoll.total, -120);
-      const defTotalText = createTotalText(defRoll.total, 120);
-      container.addChild(atkTotalText);
-      container.addChild(defTotalText);
-      atkTotalText.visible = false;
-      defTotalText.visible = false;
-
-      // Animation state
-      let phase = 0; // 0 = attacker rolling, 1 = defender rolling, 2 = show result, 3 = done
+      let rolling = reducedMotion ? null : attack;
       let settleWait = 0;
 
       function tick() {
         try {
-          if (phase === 0) {
-            // Animate attacker dice
-            const allSettled = updateDice(atkDice, speed);
-            if (allSettled) {
-              atkTotalText.visible = true;
-              phase = 1;
-            }
-          } else if (phase === 1) {
-            // Animate defender dice
-            const allSettled = updateDice(defDice, speed);
-            if (allSettled) {
-              defTotalText.visible = true;
-              phase = 2;
-            }
-          } else if (phase === 2) {
-            // Show result briefly
-            settleWait++;
-            if (settleWait >= SETTLE_FRAMES / speed) {
-              phase = 3;
-            }
-          }
-
-          if (phase === 3) {
-            app.ticker.remove(tick);
-            activeTick = null;
-            container.visible = false;
-            disposeChildren();
-            pendingResolve = null;
-            resolve();
+          if (rolling) {
+            if (!updateDice(rolling.dice, speed)) return;
+            rolling.total.visible = true;
+            rolling = rolling === attack ? defense : null;
+            winner.visible = !rolling;
+          } else if (++settleWait >= SETTLE_FRAMES / speed) {
+            cancel();
           }
         } catch (err) {
           console.error('[BattleAnimation] tick error, aborting:', err);
-          app.ticker.remove(tick);
-          activeTick = null;
-          container.visible = false;
-          disposeChildren();
-          pendingResolve = null;
-          resolve();
+          cancel();
         }
       }
 
@@ -226,41 +234,32 @@ export function createBattleAnimation(app) {
     container.destroy({ children: true, context: true });
   }
 
-  return { play, cancel, destroy, container, setColorBlindMode };
+  return { play, cancel, destroy, container, setColorBlindMode, setTheme, setViewport };
 }
 
 /**
  * Create a set of animated dice.
  */
-function createDiceSet(values, color, side) {
-  const dice = [];
-  const count = values.length;
-  const startX = side * 180;
-
-  for (let i = 0; i < count; i++) {
+function createDiceSet(values, colors, left, side, reducedMotion) {
+  return values.map((finalValue, i) => {
     const gfx = new Graphics();
-    const xOffset = startX + (Math.random() - 0.5) * 60;
-    const yOffset = (i - count / 2) * DIE_GAP * 0.6;
-
-    dice.push({
+    const die = {
       gfx,
-      finalValue: values[i],
-      color,
-      x: xOffset,
-      y: yOffset,
-      vx: -side * (6 + Math.random() * 4),
-      vy: (Math.random() - 0.5) * 2,
-      z: Math.random() * 10,
-      up: Math.random() * INITIAL_UP_MAX,
+      colors,
+      finalValue,
+      x: left + (i + 0.5) * DIE_GAP,
+      y: side * ROW_OFFSET,
+      drift: reducedMotion ? 0 : side * 4,
+      z: reducedMotion ? 0 : Math.random() * 10,
+      up: reducedMotion ? 0 : Math.random() * INITIAL_UP_MAX,
       bc: 0,
-      settled: false,
-    });
-
-    drawDieFace(gfx, color, Math.floor(Math.random() * 6) + 1);
-    gfx.x = xOffset;
-    gfx.y = yOffset;
-  }
-  return dice;
+      settled: reducedMotion,
+    };
+    drawDieFace(die, reducedMotion ? finalValue : 0);
+    gfx.x = die.x + die.drift;
+    gfx.y = die.y;
+    return die;
+  });
 }
 
 /** Update dice positions. Returns true when all settled. */
@@ -271,10 +270,6 @@ function updateDice(dice, speed) {
     if (d.settled) continue;
     allSettled = false;
 
-    // Apply velocity
-    d.x += d.vx * speed;
-    d.y += d.vy * speed;
-
     // Gravity on z-axis
     d.up -= GRAVITY * speed;
     d.z += d.up * speed;
@@ -284,61 +279,49 @@ function updateDice(dice, speed) {
       d.bc++;
       if (d.bc >= MAX_BOUNCES) {
         d.settled = true;
-        d.vx = 0;
-        d.vy = 0;
-        d.up = 0;
-        // Show final value
-        drawDieFace(d.gfx, d.color, d.finalValue);
+        d.drift = 0;
       } else {
         d.up = 5 - d.bc * BOUNCE_REDUCTION;
       }
     }
 
-    // Decelerate horizontal movement
-    d.vx *= 0.95;
-    d.vy *= 0.95;
-
-    // Random face while moving
-    if (!d.settled) {
-      drawDieFace(d.gfx, d.color, Math.floor(Math.random() * 6) + 1);
-    }
-
-    d.gfx.x = d.x;
-    d.gfx.y = d.y - d.z;
+    // Keep the original bounce duration but confine the arc to this row.
+    d.drift *= 0.8 ** speed;
+    d.gfx.x = d.x + d.drift;
+    d.gfx.y = d.y - Math.min(6, d.z * 0.08);
+    drawDieFace(d, d.settled ? d.finalValue : Math.floor(Math.random() * 6) + 1);
   }
 
   return allSettled;
 }
 
 /** Draw a single die face. */
-function drawDieFace(gfx, color, value) {
+function drawDieFace(die, value) {
+  if (die.face === value) return;
+  die.face = value;
+  const { gfx, colors } = die;
   gfx.clear();
 
-  // Die body
-  gfx.roundRect(-DIE_SIZE / 2, -DIE_SIZE / 2, DIE_SIZE, DIE_SIZE, 3);
-  gfx.fill(color);
-  gfx.stroke({ width: 1.5, color: 0x222244 });
-
-  // Pip positions for values 1-6
-  const pips = getPipPositions(value, DIE_SIZE * 0.25);
-  for (const [px, py] of pips) {
-    gfx.circle(px, py, 2.5);
-    gfx.fill(0xffffff);
+  const half = DIE_SIZE / 2;
+  gfx
+    .roundRect(-half, -half + 2, DIE_SIZE, DIE_SIZE, 5)
+    .fill(colors.front)
+    .stroke({ width: 1.5, color: colors.ink });
+  gfx
+    .roundRect(-half, -half - 1, DIE_SIZE, DIE_SIZE, 5)
+    .fill(colors.top)
+    .stroke({ width: 1.5, color: colors.ink });
+  for (const [px, py] of PIPS[value]) {
+    gfx.circle(px, py - 1, 2.3).fill(colors.ink);
   }
 }
 
-/** Create the total text display. */
-function createTotalText(total, xPos) {
+function createText(value, x, y, fontSize, fill) {
   return new Text({
-    text: String(total),
-    style: {
-      fontFamily: 'Anton',
-      fontSize: 48,
-      fill: 0x000000,
-      stroke: { color: 0xffffff, width: 3 },
-    },
-    x: xPos,
-    y: -10,
+    text: String(value),
+    style: { fontFamily: 'Lilita One', fontSize, fill },
+    x,
+    y,
     anchor: { x: 0.5, y: 0.5 },
   });
 }

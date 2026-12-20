@@ -8,18 +8,27 @@ Built on the original [Dice Wars](https://www.gamedesign.jp/games/dicewars/) by 
 
 ## Features
 
+- **New game.** Choose 2–8 players, a map size and a difficulty. Select **Preview map** to see your color, territory count and place in the turn order. **New map** rerolls the board. **Back** returns to setup. Choose **Play** to begin.
 - **Daily Conquest.** One board a day for everyone: four players, a small map, Standard opponents, and the same dice for every player. Your first completed attempt is the one that counts; post it to the day's leaderboard, share the result, keep your streak going, then practice the same board as often as you like. A new board arrives at midnight UTC.
-- **See your supply line.** Your land, your reinforcements (one die per territory in your largest connected group), and your stockpile are on screen while you play. After the match, a campaign report shows your turns, attacks won, and a territory chart.
-- **Try another opening.** TRY AGAIN restarts an ordinary game on the same starting board, dice and turn order.
-- **Play or spectate.** Face AI opponents yourself, or watch bots battle each other.
-- **Choose your opponents.** Pick a difficulty (Easy/Standard/Hard), or go Custom and pick a bot per slot, including the curated community bots. Duplicates are allowed.
+- **Dice style.** Auto shows up to two stacks of four dice per territory. Every die on the board is the same size, and stacks grow from fixed bases. On small screens or crowded maps, Auto shows each total on one angled die. Choose **Stacks**, **Angled**, **Face-on** or **Number** in Settings to keep the same view at every size, except that Stacks falls back to angled counts when no stack layout fits the map.
+- **Preview an attack.** Choose one of your stacks with at least two dice, then a neighboring enemy. The panel below the board shows both dice counts, your exact chance of winning rounded for display, and how many dice a win would earn at turn end. Select another enemy to compare. Select the same target again or choose **Roll dice** to attack. For button-only confirmation, turn off **Reselect target to roll** in Settings. Ties go to the defender.
+- **Return home.** Select the **Dice Wars** logo during a game to open the quit confirmation. Choose **Keep playing** to stay in the game.
+- **Zoom on a phone.** Pinch to read the map or move around the enlarged board. A pinch or drag on a previewed enemy leaves the attack ready for a deliberate tap.
+- **See your supply line.** Select **Largest group** to see which territories earn reinforcements. Each connected land in that group earns one die. Open the turn order for every player's land, group size and stock. After the match, a campaign report shows your turns, attacks won and a territory chart.
+- **Try again.** Restart an ordinary game on the same starting board, dice and turn order.
+- **Play or spectate.** Face AI opponents yourself, or choose **AI vs AI** in the footer and **Watch** on the preview to see the bots play your setup.
+- **Choose your opponents.** Pick a difficulty (Easy/Standard/Hard), or open **Custom** to pick a bot for each seat. You can choose community bots or use the same bot twice. Choose **Apply** to keep your picks or close the dialog to discard them.
 - **Tilt the dice your way.** Custom mode has an optional luck handicap: Normal, Lucky, or Very lucky. Your seat rolls extra dice and drops as many of the lowest as it added, attacking and defending. The presets always roll fair dice.
-- **Built-in rulebook.** A HOW TO PLAY card reachable from the title screen, the in-game bar, and the game-over screen.
-- **Board hints.** Your territories that can attack are outlined, and picking one lights up the enemies it can reach. Toggle it under Settings.
+- **Built-in rulebook.** Open **How to play** from the home screen, during a game or after a loss or draw.
+- **Board hints and connections.** Dotted outlines show playable stacks and targets. Solid lines show connected lands. Dashed gold links show what a capture would connect. Toggle **Board hints** and **Show connections** separately in Settings.
+- **Keyboard play.** Tab through your territories and eligible targets, or use the arrows to move to a neighbor. Enter or Space selects a stack or previews a target. Press again on the previewed target to attack, or Tab to **Roll dice** and press Enter. If Tab skips buttons on your Mac, use Option-Tab. Escape, Clear or a click on water closes the group view first, then cancels the selection. E ends your turn.
 - **Configurable map size.** Small (20×24), Medium (28×32, default) or Large (36×40), chosen before each game.
 - **Bot SDK.** Write a bot in a single function and compete in the arena.
-- **Arena mode.** Run tournaments with ELO ratings and match replays.
-- **10 built-in AI bots.** They range from random play to exact-odds EV, chance-node search, and self-play neural-net personas.
+- **Arena.** Choose at least two bots and compare their Elo ratings and win rates over a series of games. Stop a run at any time or watch the last game when it finishes.
+- **Tournament.** Play all selected bots together in round robin, or pair them up for elimination. The bracket decides who wins elimination. The standings show points across games.
+- **Leaderboard.** Sort published results by tapping a column heading. Expand a notable match to see who played, then choose **Watch**. **Back** restores your spot in the list.
+- **Replays.** Open **History** after a game to step through the action, jump to a position or watch at up to 8× speed. Choose **Copy link** to share a recording.
+- **Nine built-in opponents.** Custom games include the two Easy bots and the seven competitors available in Arena and Tournament.
 - **PixiJS rendering.** WebGL-accelerated hex grid with dice animations.
 - **Mobile-friendly.** Responsive layout with touch support.
 
@@ -131,7 +140,7 @@ See [Architecture](docs/ARCHITECTURE.md) for how data flows through the system.
 
 > Players face a difficulty ladder (#167). **Easy** is led by Basic and Defensive (Basic is the `ai_example` stub). **Standard**, the default, puts the original game's AI in every seat. **Hard** is led by the self-play personas, the strongest roster. **Custom** lets you pick any bot per seat. The competitive surfaces (Arena, Tournament, the online leaderboard) keep a curated 7-bot roster, strongest first: Conqueror, Blitz, Survivor, Lookahead, Strategist, Adaptive, Default. Basic and Defensive appear only in the game-setup picker, Expectimax stays dev-only, and all three remain reachable by name from the CLI (`--bots`).
 >
-> Custom also offers **Your luck** (#179), a dice setting for your seat: **Normal** (fair dice), **Lucky**, or **Very lucky**. On the lucky rungs your seat rolls one or two extra dice and drops that many of the lowest, both attacking and defending. The Easy/Standard/Hard presets always mean fair dice, and picking one puts the rung back to Normal. To keep the Hard opponents and still win, pick **Hard**, then **Custom** (which keeps the Hard lineup), then a luck rung. The kept dice are the ones the animation shows, ties still go to the defender, and the setting is recorded in the replay. It is always off for AI-vs-AI games and on every competitive surface. See [docs/GAME_RULES.md](docs/GAME_RULES.md#luck-handicap-advantage-dice).
+> Custom also offers **Your luck** (#179), a dice setting for your seat: **Normal** (fair dice), **Lucky**, or **Very lucky**. On the lucky rungs your seat rolls one or two extra dice and drops that many of the lowest, both attacking and defending. The Easy/Standard/Hard presets always mean fair dice, and picking one puts the rung back to Normal. To keep the Hard opponents and still win, pick **Hard**, then **Custom** (which keeps the Hard lineup), then a luck rung, then **Apply**. The kept dice are the ones the animation shows, ties still go to the defender, and the setting is recorded in the replay. It is always off for AI-vs-AI games and on every competitive surface. See [docs/GAME_RULES.md](docs/GAME_RULES.md#luck-handicap-advantage-dice).
 >
 > **Strategist** and **Lookahead** are the strongest _heuristic_ built-in bots, each authored by an AI coding assistant: Strategist by Claude Opus 4.8 and Lookahead by GPT-5.5. The names describe their technique (expected-value scoring vs. shallow search) rather than the tool that wrote them.
 >
@@ -139,6 +148,7 @@ See [Architecture](docs/ARCHITECTURE.md) for how data flows through the system.
 
 ## Documentation
 
+- [Tabletop walkthrough](docs/playtest/tabletop.md) with desktop and phone screenshots
 - [Bot Guide](docs/BOT_GUIDE.md): how to write a bot, full SDK reference
 - [Game Rules](docs/GAME_RULES.md): how the game works
 - [Daily Conquest](docs/DAILY_CONQUEST.md): the daily board, one scored attempt, streaks, the leaderboard, and campaign reports
@@ -158,6 +168,8 @@ The easiest way to contribute is to [write a bot](docs/BOT_GUIDE.md) and share i
 ## License
 
 [MIT](LICENSE)
+
+The board uses [Lilita One](public/licenses/lilita-one-OFL.txt) and [Nunito Sans](public/licenses/nunito-sans-OFL.txt) under the SIL Open Font License 1.1. The build includes both notices in `licenses/`.
 
 ## Acknowledgments
 

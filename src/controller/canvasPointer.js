@@ -1,25 +1,42 @@
 /**
  * Canvas Pointer Handler
  *
- * The `pointerdown` listener main.jsx hangs on the PixiJS canvas. One press on
- * the board is hit-tested to a territory id and becomes at most two things: the
- * keyboard cursor following the pointer, and the move itself. It lives here
- * rather than inline in main.jsx because main.jsx is the one module the test
- * suite cannot instantiate — it is the app's boot sequence — and the decisions
- * below (which buttons act, what a click on water does) are worth pinning
- * (#211 follow-up 22).
- *
- * What this module cannot pin is the ORDER it runs in relative to the other
- * `pointerdown` listener in the app: SettingsPanel's click-outside sits on
- * `document` and therefore runs after this element-level one on the same press,
- * so an open dropdown closes and the board still gets the click. That is the
- * DOM's bubble order, not this factory's, and no unit test of this function
- * observes it — confirmed by hand in Chromium instead (a water click with the
- * dropdown open both closes it and cancels the selection), so #211 follow-up 34
- * stays open for the automated pin.
+ * Hit-test once on press. Keep mouse and pen input immediate and allow
+ * touch gestures to cancel before the controller sees a tap. Settings
+ * handles outside presses later in the document bubble phase.
  *
  * @module controller/canvasPointer
  */
+
+/**
+ * A touch starts as a possible tap. A drag, a second finger anywhere on the
+ * page or the browser taking over for a gesture cancels it. Watch in capture
+ * so a second contact on a control outside the canvas also counts.
+ */
+function waitForTap(down, activate) {
+  const doc = down.currentTarget.ownerDocument;
+  const gesture = new AbortController();
+  const options = { capture: true, signal: gesture.signal };
+  const moved = event =>
+    Math.hypot(event.clientX - down.clientX, event.clientY - down.clientY) > 10;
+  function finish(event) {
+    gesture.abort();
+    if (event.type === 'pointerup' && event.pointerId === down.pointerId && !moved(event)) {
+      activate();
+    }
+  }
+  for (const type of ['pointerdown', 'pointercancel', 'pointerup', 'contextmenu']) {
+    doc.addEventListener(type, finish, options);
+  }
+  doc.defaultView.addEventListener('blur', finish, { signal: gesture.signal });
+  doc.addEventListener(
+    'pointermove',
+    event => {
+      if (event.pointerId === down.pointerId && moved(event)) gesture.abort();
+    },
+    options
+  );
+}
 
 /**
  * Build the canvas `pointerdown` listener.
@@ -28,16 +45,15 @@
  * @param {Object|null} deps.renderer - GameRenderer, or null when there is none (see below)
  * @param {Object} deps.keyboard - KeyboardController (for `focusFromPointer`)
  * @param {Object} deps.controller - GameController (for `handleTerritoryClick`)
+ * @param {Object} deps.store - GameStore, used to discard taps begun on an earlier selection or turn
  * @returns {(e: PointerEvent) => void} The listener
  */
-export function createCanvasPointerDown({ renderer, keyboard, controller }) {
+export function createCanvasPointerDown({ renderer, keyboard, controller, store }) {
   return function handleCanvasPointerDown(e) {
     /*
      * No renderer means no board to hit-test against. main.jsx wires this
-     * listener whenever the canvas element exists, so `renderer` is null exactly
-     * when constructing the GameRenderer threw; a renderer whose `init()` threw
-     * is still an object and reaches the hit test, which answers 0 for an
-     * uninitialized renderer (GameRenderer.hitTest) — water, and harmless.
+     * listener whenever the canvas exists, passing null if construction or
+     * initialization failed.
      */
     if (!renderer) return;
 
@@ -50,7 +66,9 @@ export function createCanvasPointerDown({ renderer, keyboard, controller }) {
      * the menu is the player's to have — a secondary press simply does nothing
      * to the board.
      */
-    if (e.button !== 0) return;
+    // Every finger reports button 0. A second finger in the same gesture
+    // must not confirm the preview opened by the first one.
+    if (e.button !== 0 || e.isPrimary === false) return;
 
     const areaId = renderer.hitTest(e.clientX, e.clientY);
 
@@ -71,12 +89,18 @@ export function createCanvasPointerDown({ renderer, keyboard, controller }) {
      */
     if (areaId > 0 && keyboard.focusFromPointer(areaId)) e.preventDefault();
 
-    /*
-     * Water reaches the controller too, and must: `handleTerritoryClick(0)` is
-     * how a half-made attack gets cancelled by clicking off the board (#211
-     * follow-up 16). Everything else about which clicks count — the screen, the
-     * animation, whose turn it is — is the controller's to judge, not ours.
-     */
-    controller.handleTerritoryClick(areaId);
+    // Water reaches the controller too, to dismiss the selection. Keep
+    // Settings' outside-press handling synchronous so the controller sees
+    // the open dropdown and refuses to spend the preview behind it.
+    if (e.pointerType !== 'touch' || store.getState().settingsOpen) {
+      controller.handleTerritoryClick(areaId);
+      return;
+    }
+    // The store replaces its snapshot on every update. A tap begun on
+    // another turn or preview cannot carry over to the new one.
+    const pressed = store.getState();
+    waitForTap(e, () => {
+      if (store.getState() === pressed) controller.handleTerritoryClick(areaId);
+    });
   };
 }

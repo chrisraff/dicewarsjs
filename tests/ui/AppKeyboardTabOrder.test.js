@@ -5,10 +5,10 @@
  * BoardFocus.test.js proves the territory buttons are what they claim to be and
  * KeyboardController.test.js proves the controller keeps its hands off Tab;
  * neither sees the real playing screen, where the order is whatever App happens
- * to render. What this file pins is that composed order — settings die → QUIT →
+ * to render. What this file pins is that composed order — settings die → Quit →
  * RULES → own territories ascending → END TURN — as the browser would walk it,
  * with the settings dropdown open as well as closed, because an open dropdown
- * adds a dozen real focusables and all of them sit before QUIT.
+ * adds a dozen real focusables and all of them sit before Quit.
  *
  * Before #201 the board swallowed every Tab, so a keyboard-only player could
  * attack but had no key that ended the turn at all; #211 replaced the virtual
@@ -40,7 +40,7 @@ function makeGameState(overrides = {}) {
       3: { owner: 0, dice: 1, neighborAreaIds: [1, 2], centerCell: 30 },
     },
     players: [
-      { id: 0, territoryCount: 2, stock: 0, eliminated: false },
+      { id: 0, territoryCount: 2, largestGroup: 2, stock: 0, eliminated: false },
       { id: 1, territoryCount: 1, stock: 0, eliminated: false },
     ],
     ...overrides,
@@ -76,6 +76,8 @@ function renderPlaying(stateOverrides = {}) {
     closeQuitConfirm: vi.fn(),
     goToTitle: vi.fn(),
     endHumanTurn: vi.fn(),
+    confirmAttack: vi.fn(),
+    toggleLargestGroup: vi.fn(),
     openRules: vi.fn(),
     closeRules: vi.fn(),
     handleTerritoryClick: vi.fn(),
@@ -118,22 +120,20 @@ function tabStopName(el) {
 
 /**
  * The page's tab stops inside #app, in document order — the browser's own walk,
- * approximated closely enough for this DOM: nothing here is a hidden input, a
- * <summary>, or contenteditable, and the HUD's centering twins are
- * non-focusable <span>s.
+ * excluding the contents of the closed player stats dialog.
  */
 function tabStops() {
   return [...container.querySelectorAll('a[href], button, [tabindex]')]
-    .filter(el => el.tabIndex >= 0 && !el.disabled)
+    .filter(el => el.tabIndex >= 0 && !el.disabled && !el.closest('dialog:not([open])'))
     .map(tabStopName);
 }
 
 const endTurnBtn = () =>
-  [...container.querySelectorAll('button')].find(b => b.textContent.trim() === 'END TURN');
+  [...container.querySelectorAll('button')].find(b => b.textContent.trim() === 'End turn');
 const rulesBtn = () => container.querySelector('button[aria-label="Rules: how to play"]');
 const settingsBtn = () => container.querySelector('button[aria-label="Settings"]');
 const keepPlayingBtn = () =>
-  [...document.querySelectorAll('button')].find(b => b.textContent.trim() === 'KEEP PLAYING');
+  [...document.querySelectorAll('button')].find(b => b.textContent.trim() === 'Keep playing');
 const areaButton = id => container.querySelector(`#dw-area-${id}`);
 
 beforeEach(() => {
@@ -164,15 +164,17 @@ describe('App playing-screen tab order (#211)', () => {
     expect(document.activeElement).toBe(document.body);
   });
 
-  it('walks settings die → QUIT → RULES → own territories → END TURN', () => {
+  it('walks Settings → logo → rules → own territories → END TURN', () => {
     renderPlaying();
     expect(tabStops()).toEqual([
       'Settings',
-      'Quit to title',
+      'Dice Wars, return home',
       'Rules: how to play',
       'dw-area-1',
       'dw-area-3',
-      'END TURN',
+      'End turn',
+      'Your largest connected group, 2 territories, 2 dice at turn end',
+      'All player stats',
     ]);
   });
 
@@ -192,7 +194,7 @@ describe('App playing-screen tab order (#211)', () => {
     expect(container.querySelectorAll('a[href]').length).toBeGreaterThan(0);
     expect(container.querySelectorAll('button').length).toBeGreaterThan(6);
 
-    // All of them sit before QUIT, so RULES is still what precedes the board.
+    // All of them sit before Quit, so RULES is still what precedes the board.
     const stops = tabStops();
     expect(stops[stops.indexOf('dw-area-1') - 1]).toBe('Rules: how to play');
   });
@@ -226,6 +228,100 @@ describe('App playing-screen tab order (#211)', () => {
     expect(store.getState().quitConfirmOpen).toBe(false);
     expect(event.defaultPrevented).toBe(true);
   });
+
+  it('consumes a rules-card Escape before it can also cancel the attack', () => {
+    const { store, controller } = renderPlaying({ awaitingInput: 'selectTo', selectedFrom: 1 });
+    controller.closeRules.mockImplementation(() => store.setState({ rulesOpen: false }));
+    act(() => store.setState({ rulesOpen: true }));
+    expect(press('Escape').defaultPrevented).toBe(true);
+    expect(store.getState().rulesOpen).toBe(false);
+    expect(controller.cancelSelection).not.toHaveBeenCalled();
+    expect(controller.openQuitConfirm).not.toHaveBeenCalled();
+    press('Escape');
+    expect(controller.cancelSelection).toHaveBeenCalledOnce();
+  });
+
+  it('steps directly from the previewed target to Roll dice and returns focus there', () => {
+    const { controller } = renderPlaying({
+      awaitingInput: 'selectTo',
+      selectedFrom: 1,
+      selectedTo: 2,
+      attackPreview: {
+        from: 1,
+        to: 2,
+        attacker: 0,
+        defender: 1,
+        attackerDice: 3,
+        defenderDice: 2,
+        probability: 0.78,
+        currentReinforcements: 2,
+        projectedReinforcements: 3,
+        links: [],
+        newLinks: [],
+      },
+    });
+    const stops = tabStops();
+    expect(stops.slice(stops.indexOf('dw-area-2'), stops.indexOf('dw-area-2') + 4)).toEqual([
+      'dw-area-2',
+      'Roll dice',
+      'End turn',
+      'Clear',
+    ]);
+    const roll = container.querySelector('button[aria-describedby="dw-forecast"]');
+    act(() => {
+      roll.focus();
+      roll.click();
+    });
+    expect(controller.confirmAttack).toHaveBeenCalledOnce();
+    expect(document.activeElement).toBe(areaButton(2));
+  });
+
+  it('leaves Settings when tabbing to a board control', () => {
+    const { store } = renderPlaying();
+    act(() => settingsBtn().click());
+    act(() => container.querySelector('.dw-set-panel button').focus());
+    expect(store.getState().settingsOpen).toBe(true);
+    act(() => areaButton(1).focus());
+    expect(store.getState().settingsOpen).toBe(false);
+    expect(document.activeElement).toBe(areaButton(1));
+  });
+
+  it.each(['button[aria-describedby="dw-forecast"]', '.tt-clear'])(
+    'restores board focus on Escape from %s',
+    selector => {
+      const { store, controller } = renderPlaying({
+        awaitingInput: 'selectTo',
+        selectedFrom: 1,
+        selectedTo: 2,
+        attackPreview: {
+          from: 1,
+          to: 2,
+          attacker: 0,
+          defender: 1,
+          attackerDice: 3,
+          defenderDice: 2,
+          probability: 0.78,
+          currentReinforcements: 2,
+          projectedReinforcements: 3,
+          links: [],
+          newLinks: [],
+        },
+      });
+      controller.cancelSelection.mockImplementation(() => {
+        store.setState({
+          awaitingInput: 'selectFrom',
+          selectedFrom: null,
+          selectedTo: null,
+          attackPreview: null,
+        });
+        return true;
+      });
+      act(() => container.querySelector(selector).focus());
+      expect(press('Escape').defaultPrevented).toBe(true);
+      expect(document.activeElement).toBe(areaButton(1));
+      expect(store.getState().focusedAreaId).toBe(1);
+    }
+  );
 
   it('does not end the turn on E with the dropdown open', () => {
     const { store, controller } = renderPlaying();
@@ -274,7 +370,7 @@ describe('App playing-screen tab order (#211)', () => {
      */
     expect(event.defaultPrevented).toBe(false);
     const stops = tabStops();
-    expect(stops[stops.indexOf('dw-area-3') + 1]).toBe('END TURN');
+    expect(stops[stops.indexOf('dw-area-3') + 1]).toBe('End turn');
   });
 
   it('leaves Enter on END TURN to the button itself', () => {
@@ -339,7 +435,12 @@ describe('App playing-screen tab order (#211)', () => {
   it('offers no board tab stop and no END TURN on an AI turn', () => {
     renderPlaying({ gameState: makeGameState({ currentPlayerIndex: 1 }) });
 
-    expect(tabStops()).toEqual(['Settings', 'Quit to title', 'Rules: how to play']);
+    expect(tabStops()).toEqual([
+      'Settings',
+      'Dice Wars, return home',
+      'Rules: how to play',
+      'All player stats',
+    ]);
     expect(endTurnBtn()).toBeUndefined();
     expect(areaButton(1)).toBeTruthy();
   });
@@ -390,7 +491,7 @@ describe('App playing-screen tab order (#211)', () => {
    * Game over unmounts the playing screen and the board buttons with it. That
    * removal fires no focusout in jsdom (nor in Firefox), so the id is nulled by
    * the controller's own setState rather than by a listener — and the focus
-   * GameOverScreen then puts on HOME must not write it back.
+   * GameOverScreen then puts on Home must not write it back.
    */
   it('drops the board buttons when the game ends', () => {
     const { store } = renderPlaying();
@@ -402,10 +503,10 @@ describe('App playing-screen tab order (#211)', () => {
     act(() => store.setState({ screen: 'gameOver', focusedAreaId: null }));
 
     expect(areaButton(1)).toBeNull();
-    // GameOverScreen has claimed focus for HOME by now (#189), and that
+    // GameOverScreen has claimed focus for Home by now (#189), and that
     // focusin went past the controller without resurrecting the dead id.
     const home = [...container.querySelectorAll('button')].find(
-      b => b.textContent.trim() === 'HOME'
+      b => b.textContent.trim() === 'Home'
     );
     expect(home).toBeTruthy();
     expect(document.activeElement).toBe(home);

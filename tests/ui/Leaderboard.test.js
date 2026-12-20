@@ -7,16 +7,16 @@
  * structure and the stylesheet text rather than measuring widths.
  */
 
-import { assert } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { h, render } from 'preact';
 import { act } from 'preact/test-utils';
-import { Leaderboard, LEADERBOARD_CSS } from '../../src/ui/Leaderboard.jsx';
+import { Leaderboard } from '../../src/ui/Leaderboard.jsx';
 import { applyThemeVars, hexToRgba } from '../../src/ui/applyThemeVars.js';
 import { THEMES } from '../../src/renderer/themes.js';
 import { contrast, surface, WCAG } from '../helpers/contrast.js';
 
+const sheet = readFileSync(resolve('src/ui/leaderboard.css'), 'utf8');
 let container;
 
 function renderLeaderboard(props) {
@@ -88,8 +88,8 @@ describe('Leaderboard flag badge', () => {
     });
     // The exact wash is pinned in the danger-color describe below; here just assert the
     // flagged row is styled and the healthy one is not.
-    expect(row('Broken').style.background).not.toBe('');
-    expect(row('Healthy').style.background).toBe('');
+    expect(row('Broken').classList.contains('lb-flagged')).toBe(true);
+    expect(row('Healthy').classList.contains('lb-flagged')).toBe(false);
   });
 });
 
@@ -105,45 +105,28 @@ describe('Leaderboard flag badge — danger color (#220)', () => {
 
   it('paints the badge from the theme token, not a literal red', () => {
     flagOne();
-    expect(badge('Broken').style.color).toBe('var(--ui-danger)');
-    expect(badge('Broken').style.border).toBe('1px solid var(--ui-danger)');
+    expect(badge('Broken').classList.contains('lb-flag')).toBe(true);
+    expect(sheet).toContain('color: color-mix(in srgb, var(--ui-danger) 54%, var(--ui-text));');
+    expect(sheet).toContain('border: 1px solid var(--ui-danger);');
   });
 
   it('keeps the dark theme looking exactly as it shipped', () => {
     expect(THEMES.dark.uiDanger).toBe('#e5534b');
   });
 
-  /*
-   * The badge is 11px bold — body text as far as WCAG is concerned — so 4.5:1 is the bar,
-   * and every surface it can land on is translucent: flatten them over the page first. The
-   * flagged row's own wash sits on top of the panel, so measure that stack too — it is the
-   * surface the badge actually sits on, and the thinnest margin of the four. The row paints
-   * the wash as `var(--ui-danger-soft)`, so the measurable value comes from applying the
-   * theme and reading the var back — the same composition the browser resolves.
-   */
-  it.each(['dark', 'light'])('the %s danger color clears 4.5:1 wherever it is used', name => {
+  it.each(['dark', 'light'])('keeps %s flags legible at both ends of the panel gradient', name => {
     flagOne();
-    // Pin the coupling too: the row must reference the token, not a copy of one theme's red.
-    expect(row('Broken').style.background).toBe('var(--ui-danger-soft)');
-
-    // Own root and body so applying a theme here doesn't restyle the shared document.
+    expect(row('Broken').classList.contains('lb-flagged')).toBe(true);
+    expect(sheet).toMatch(/\.lb-flagged\s*\{\s*background: var\(--ui-danger-soft\)/);
     const el = document.createElement('div');
     applyThemeVars(name, { root: el, body: document.createElement('div') });
     const rowWash = el.style.getPropertyValue('--ui-danger-soft');
-
     const theme = THEMES[name];
-    const panel = surface(theme.bodyBg, theme.uiOverlayBg);
-    const surfaces = [
-      panel,
-      surface(theme.bodyBg, theme.uiScrim),
-      surface(theme.bodyBg, theme.uiBg),
-      surface(theme.bodyBg, theme.uiOverlayBg, rowWash),
-    ];
-    for (const bg of surfaces) {
-      expect(contrast(theme.uiDanger, bg)).toBeGreaterThanOrEqual(WCAG.AA_TEXT);
+    const ink = surface(theme.uiText, hexToRgba(theme.uiDanger, 0.54));
+    for (const panel of [theme.uiTableSurface, theme.uiTableBase]) {
+      expect(contrast(ink, panel)).toBeGreaterThanOrEqual(WCAG.AA_TEXT);
+      expect(contrast(ink, surface(panel, rowWash))).toBeGreaterThanOrEqual(WCAG.AA_TEXT);
     }
-    // Danger must never collapse back into the accent, which the rank column of that very
-    // row is painted in.
     expect(theme.uiDanger).not.toBe(theme.uiAccent);
   });
 
@@ -182,62 +165,23 @@ describe('--ui-danger-soft plumbing (#220 item 5)', () => {
   });
 });
 
-/*
- * The table is dropped straight into `MENU_STYLE.panel` by three screens, so at 390px it
- * used to render 475px wide inside a 341px panel: the border broke, the last two columns
- * sat off screen, and `html, body { overflow: hidden }` meant nothing could scroll them
- * back. jsdom neither lays out nor evaluates `@media`, so these pin the two mechanisms
- * instead — the wrapper the overflow is confined to, and the rules that fire below 560px.
- */
-describe('Leaderboard on a phone (#222 item 2)', () => {
-  const wrapper = () => container.querySelector('.dw-lb-scroll');
-
-  /*
-   * Comment-strip the sheet before matching it. The wrapper mounts LEADERBOARD_CSS as text,
-   * so a CSS comment added to it — one describing the media block, or recording a rule that
-   * used to live there — must not read as a rule and quietly satisfy the checks below.
-   */
-  const stripComments = css => css.replace(/\/\*[\s\S]*?\*\//g, '');
-
-  /** The body of the one phone block, or a failure naming the block as missing. */
-  const mediaBlock = () => {
-    const block = stripComments(LEADERBOARD_CSS).match(
-      /@media \(max-width: 560px\) \{([\s\S]*?)\n\}/
-    );
-    expect(block).not.toBeNull();
-    return block[1];
-  };
-
-  /** Positions of the phone-hidden cells within a `<tr>`'s or `<thead>`'s children. */
-  const derivedIndices = els =>
-    els.flatMap((el, i) => (el.classList.contains('dw-lb-derived') ? [i] : []));
-
-  it('confines the table to a scroller of its own, so nothing escapes the panel', () => {
+describe('Leaderboard at phone widths', () => {
+  it('keeps excess width inside the standings panel', () => {
     renderLeaderboard({ bots });
-
-    const scroll = wrapper();
-    expect(scroll.style.overflowX).toBe('auto');
-    expect(scroll.style.width).toBe('100%');
-    // The table must be *inside* it: a sibling scroller would leave the panel to break.
-    expect(container.querySelector('table').parentElement).toBe(scroll);
-    // ...and the scroller must be what the panel wraps, not something further out.
-    expect(scroll.parentElement).toBe(container);
+    const table = container.querySelector('table');
+    expect(table.parentElement.classList.contains('dw-lb-scroll')).toBe(true);
+    expect(sheet).toMatch(/\.dw-lb-scroll\s*\{[^}]*width: 100%;[^}]*overflow-x: auto;/);
+    expect(sheet).toContain('container: standings / inline-size;');
   });
 
-  it('mounts its own stylesheet inside that wrapper, like the other menu chrome', () => {
+  it('only hides secondary metrics, including each corresponding cell', () => {
     renderLeaderboard({ bots });
-    expect(wrapper().querySelector('style').textContent).toBe(LEADERBOARD_CSS);
-  });
-
-  it('marks exactly the two derived headers, leaving the ranking columns alone', () => {
-    renderLeaderboard({ bots });
-
-    const headers = [...container.querySelectorAll('thead th')];
-    expect(headers.filter(th => th.classList.contains('dw-lb-derived')).map(label)).toEqual([
-      'Avg Place',
+    const columns = [...container.querySelectorAll('th')];
+    expect(columns.filter(th => th.classList.contains('dw-lb-derived')).map(label)).toEqual([
+      'Avg place',
       'Atk%',
     ]);
-    expect(headers.filter(th => !th.classList.contains('dw-lb-derived')).map(label)).toEqual([
+    expect(columns.filter(th => !th.classList.contains('dw-lb-derived')).map(label)).toEqual([
       '#',
       'Bot',
       'ELO',
@@ -245,109 +189,52 @@ describe('Leaderboard on a phone (#222 item 2)', () => {
       'GP',
       'Win%',
     ]);
-  });
-
-  /*
-   * The headers come from COLUMNS and carry the class from the `derived` flag; the cells are
-   * written out by hand and carry it literally, so the two can drift apart. Check them
-   * against each other rather than against hard-coded positions, so a failure names the
-   * drift — a column added to COLUMNS with no `<td>`, or a `<td>` that forgets the class and
-   * survives on a phone under a hidden header — instead of surfacing as a surprising label
-   * list. Rendered with a flag so the badged row, whose Bot cell carries extra markup, is
-   * covered by the same walk.
-   */
-  it('keeps every row in step with the header row it is hidden by', () => {
-    renderLeaderboard({
-      bots,
-      flagged: [{ name: 'Broken', errors: 30, invalidMoves: 0, errorFraction: 1 }],
-    });
-
-    const headers = [...container.querySelectorAll('thead th')];
-    const derived = derivedIndices(headers);
-    // Guard the check against passing vacuously if the class ever disappears entirely.
-    expect(derived.length).toBeGreaterThan(0);
-
-    const rows = [...container.querySelectorAll('tbody tr')];
-    expect(rows).toHaveLength(bots.length);
-    for (const tr of rows) {
-      const cells = [...tr.children];
-      // A column added to COLUMNS needs a matching cell, or every row below is off by one.
-      expect(cells).toHaveLength(headers.length);
-      // ...and it has to hide with its header, or the phone shows a headless column.
-      expect(derivedIndices(cells)).toEqual(derived);
+    for (const tr of container.querySelectorAll('tbody tr')) {
+      expect(tr.cells).toHaveLength(columns.length);
+      columns.forEach((col, i) => expect(tr.cells[i].className).toBe(col.className));
     }
-  });
-
-  it('hides the derived columns and tightens the cells below the breakpoint', () => {
-    const block = mediaBlock();
-    expect(block).toMatch(/\.dw-lb-derived\s*\{\s*display:\s*none;?\s*\}/);
-    expect(block).toMatch(/--dw-lb-pad-x:\s*0\.3rem;/);
-  });
-
-  /*
-   * ...and only below it. `display: none` promoted to the top level — moved there, or left
-   * behind as a duplicate by a refactor — would drop Avg Place and Atk% at every width,
-   * which looks exactly like the intended phone layout and nowhere else.
-   */
-  it('leaves nothing hiding the derived columns outside the media block', () => {
-    const sheet = stripComments(LEADERBOARD_CSS);
-    // Guard: a renamed class must fail here rather than pass the check below vacuously.
-    expect(sheet).toContain('dw-lb-derived');
-    expect(sheet.replace(/@media[^{]*\{[\s\S]*?\n\}/g, '')).not.toContain('dw-lb-derived');
-  });
-
-  /*
-   * The source calls the media block the variable's only declaration, which is what makes
-   * the `var(--dw-lb-pad-x, 0.6rem)` fallback the wide-screen value. Pin both halves: a
-   * closed list, so a second declaration smuggled into this rule is a failure rather than a
-   * silent override, and a count, so a second one elsewhere in the sheet is too.
-   */
-  it('declares the padding variable once, and changes nothing else on the wrapper', () => {
-    const sheet = stripComments(LEADERBOARD_CSS);
-    expect(sheet.match(/--dw-lb-pad-x\s*:/g)).toHaveLength(1);
-
-    const rule = mediaBlock().match(/\.dw-lb-scroll\s*\{([^}]*)\}/);
-    expect(rule).not.toBeNull();
-    const declared = rule[1]
-      .split(';')
-      .map(d => d.split(':')[0].trim())
-      .filter(Boolean)
-      .sort();
-    assert.deepEqual(
-      declared,
-      ['--dw-lb-pad-x'],
-      'The phone block may only retune the padding variable: any other declaration here ' +
-        'changes the wrapper at one width only, with nothing pinning the other.'
+    expect(sheet).toMatch(
+      /@container standings \(width < 560px\)\s*\{\s*\.dw-lb-scroll \.dw-lb-derived\s*\{\s*display: none;/
     );
+    expect(sheet).toMatch(/@container standings \(width < 420px\)[\s\S]*?padding-inline: 0\.14em/);
   });
 
-  it("reuses the mode rail's 560px breakpoint instead of inventing a second one", () => {
-    // Read from disk rather than importing: NAV_CSS is private to menuChrome.jsx.
-    const chrome = readFileSync(resolve(process.cwd(), 'src/ui/menuChrome.jsx'), 'utf8');
-    expect(chrome).toContain('@media (max-width: 560px)');
-  });
-
-  it("routes the cells' horizontal padding through the variable the media block sets", () => {
+  it('explains a hidden sort after rotation and allows a reset to Elo', () => {
     renderLeaderboard({ bots });
+    const derived = container.querySelector('.dw-lb-derived button');
+    act(() => derived.click());
+    expect(derived.parentElement.getAttribute('aria-sort')).toBe('ascending');
+    const reset = container.querySelector('.lb-order');
+    expect(reset.textContent).toContain('average placement');
+    act(() => reset.click());
+    expect(container.querySelector('.lb-order')).toBeNull();
+    expect(label(container.querySelector('th[aria-sort]'))).toBe('ELO');
+  });
 
-    // Inline styles outrank class rules, so the media block can only reach the padding
-    // through a custom property. The fallback carries the wide-screen value.
-    expect(container.querySelector('th').style.padding).toBe('0.4rem var(--dw-lb-pad-x, 0.6rem)');
-    expect(container.querySelector('td').style.padding).toBe('0.35rem var(--dw-lb-pad-x, 0.6rem)');
-    // And the wrapper must not declare the variable inline, which would out-specify the
-    // media block and quietly pin the padding at its desktop value on a phone.
-    expect(wrapper().style.getPropertyValue('--dw-lb-pad-x')).toBe('');
+  it('uses actual tournament points and omits unavailable placement and attack rates', () => {
+    renderLeaderboard({
+      bots: [
+        { name: 'Winner', elo: 1180, points: 9, gamesPlayed: 5, wins: 3 },
+        { name: 'Runner-up', elo: 1200, points: 6, gamesPlayed: 5, wins: 2 },
+      ],
+    });
+    expect(container.querySelector('tbody tr')).toBe(row('Winner'));
+    expect(label(container.querySelector('th[aria-sort]'))).toBe('Pts');
+    expect(container.querySelector('.dw-lb-derived')).toBeNull();
+    expect(container.textContent).not.toContain('NaN');
+  });
+
+  it('does not divide by zero for bots that played no games', () => {
+    renderLeaderboard({ bots: [{ ...bots[0], gamesPlayed: 0, wins: 0 }] });
+    expect(row('Healthy').textContent).toContain('0.0%');
+  });
+
+  it('handles an empty field without rendering an empty table', () => {
+    renderLeaderboard({ bots: [] });
+    expect(container.querySelector('table')).toBeNull();
   });
 });
 
-/*
- * Sorting is the table's only behavior, and #222 re-indented every line of it into the new
- * scroll wrapper without a test watching. What the headers do is pinned here: which column
- * a click sorts by, which way it points, and which of them is a control at all.
- *
- * The fixture's four orders — input, by ELO descending, by ELO ascending, by name — are all
- * different, so no assertion below can pass on an accident of the fixture.
- */
 describe('Leaderboard sorting', () => {
   const sortBots = [
     { name: 'Beryl', elo: 1000, wins: 12, gamesPlayed: 40, avgPlacement: 3.1, attackWinRate: 0.4 },
@@ -374,11 +261,11 @@ describe('Leaderboard sorting', () => {
   it('reverses the rows when the sorted header is clicked, and back on the next click', () => {
     renderLeaderboard({ bots: sortBots });
 
-    act(() => header('ELO').click());
+    act(() => header('ELO').querySelector('button').click());
     expect(names()).toEqual(ELO_ASC);
     expect(header('ELO').textContent).toBe('ELO \u25B2');
 
-    act(() => header('ELO').click());
+    act(() => header('ELO').querySelector('button').click());
     expect(names()).toEqual(ELO_DESC);
     expect(header('ELO').textContent).toBe('ELO \u25BC');
   });
@@ -391,35 +278,33 @@ describe('Leaderboard sorting', () => {
   it('sorts the Bot column alphabetically, A-Z on the first click and Z-A on the second', () => {
     renderLeaderboard({ bots: sortBots });
 
-    act(() => header('Bot').click());
+    act(() => header('Bot').querySelector('button').click());
     expect(names()).toEqual(BY_NAME);
     expect(header('Bot').textContent).toBe('Bot \u25B2');
     // The indicator moves with the sort: two arrows would name two sorted columns.
     expect(header('ELO').textContent).toBe('ELO');
 
-    act(() => header('Bot').click());
+    act(() => header('Bot').querySelector('button').click());
     expect(names()).toEqual([...BY_NAME].reverse());
     expect(header('Bot').textContent).toBe('Bot \u25BC');
   });
 
-  it('paints the sorted header in the accent, and only that one', () => {
+  it('uses a native sort button, keeps ranks stable and exposes the active sort', () => {
     renderLeaderboard({ bots: sortBots });
-    expect(header('ELO').style.color).toBe('var(--ui-accent)');
-    expect(header('Bot').style.color).toBe('var(--ui-text-muted)');
-
-    act(() => header('Bot').click());
-    expect(header('Bot').style.color).toBe('var(--ui-accent)');
-    expect(header('ELO').style.color).toBe('var(--ui-text-muted)');
+    expect(header('ELO').getAttribute('aria-sort')).toBe('descending');
+    expect(header('Bot').hasAttribute('aria-sort')).toBe(false);
+    act(() => header('Bot').querySelector('button').click());
+    expect(header('Bot').getAttribute('aria-sort')).toBe('ascending');
+    expect(header('ELO').hasAttribute('aria-sort')).toBe(false);
+    expect(row('Cobalt').cells[0].textContent).toBe('1');
+    expect(container.querySelectorAll('thead th[aria-sort]')).toHaveLength(1);
+    expect(sheet).toContain('th[aria-sort]');
   });
 
-  /*
-   * `#` is a row counter, not a field — sorting by it would be sorting by the order already
-   * on screen. It has to both refuse the click and not offer itself as a control.
-   */
   it('ignores a click on the unsortable # header', () => {
     renderLeaderboard({ bots: sortBots });
-    expect(header('#').style.cursor).toBe('default');
-    expect(header('ELO').style.cursor).toBe('pointer');
+    expect(header('#').querySelector('button')).toBeNull();
+    expect(header('ELO').querySelector('button')).toBeTruthy();
 
     act(() => header('#').click());
     expect(names()).toEqual(ELO_DESC);

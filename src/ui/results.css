@@ -1,0 +1,230 @@
+/* The results sit above the final board. Keep the card inside fitViewport and
+   let it scroll as the daily form, keyboard or share fallback changes height. */
+.dw-result {
+  height: 100%;
+  display: grid;
+  grid-template: minmax(0, 1fr) / minmax(0, 1fr);
+  place-items: center;
+  padding: 16px 12px max(16px, env(safe-area-inset-bottom));
+  pointer-events: auto;
+  background: var(--ui-scrim);
+  font-variant-numeric: tabular-nums;
+}
+
+/* Reserve the Settings corner when it would overlap the card. On a short,
+   wide display the button fits beside the card, keeping the full height. */
+@media (max-width: 710px) {
+  .dw-result {
+    padding-top: 68px;
+  }
+}
+@media (min-width: 480px) and (max-width: 710px) and (max-height: 460px) {
+  .dw-result {
+    padding: 12px 68px max(16px, env(safe-area-inset-bottom));
+  }
+}
+
+.result-card {
+  container-type: inline-size;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  grid-auto-rows: max-content;
+  gap: clamp(14px, 2.2vh, 22px);
+  width: min(100%, 35rem);
+  max-height: 100%;
+  padding: clamp(14px, 3.6vw, 28px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scroll-padding: 1rem;
+}
+.result-head {
+  display: grid;
+  gap: 8px;
+  text-align: center;
+  color: var(--ui-text);
+  font-size: clamp(17px, 4.6cqi, 21px);
+  overflow-wrap: anywhere;
+}
+.result-head h1 {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.32em;
+  font: 400 clamp(32px, 12cqi, 56px) / 1.1 var(--display);
+  letter-spacing: -0.015em;
+}
+.result-head h1 .tt-badge {
+  --seat: var(--lilac);
+  color: var(--ui-table-base);
+  font-size: 0.49em;
+  transform: rotate(-7deg);
+}
+.result-head h1 .tt-badge[data-win] {
+  --seat: var(--gold);
+}
+.result-head p .tt-badge {
+  margin-right: 0.5em;
+  font-size: 0.65em;
+  vertical-align: middle;
+  border: 1px solid var(--ui-border-strong);
+}
+.result-card h2 {
+  font: 400 clamp(18px, 5cqi, 23px) / 1.1 var(--display);
+  color: var(--ui-text);
+}
+.result-actions,
+.result-links,
+.dw-daily-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 10px;
+}
+.result-actions .tt-button {
+  flex: 1 1 0;
+  min-width: max-content;
+  font-size: clamp(18px, 5cqi, 23px);
+  padding-inline: 0.65em;
+}
+.result-links .tt-button {
+  min-height: 44px;
+  font-size: 16px;
+  padding-inline: clamp(6px, 2.6cqi, 16px);
+}
+@container (max-width: 350px) {
+  .result-links .tt-icon {
+    display: none;
+  }
+}
+
+/* Campaign figures stay aligned even when the labels take a second line. */
+.dw-report {
+  border: 1px solid var(--line);
+  background: var(--ui-table-base);
+  border-radius: 14px;
+  padding: clamp(10px, 3.5cqi, 18px);
+  color: var(--sub);
+  font-size: clamp(12px, 3.2cqi, 14px);
+}
+.dw-report-head,
+.dw-report figcaption {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+}
+.dw-report-head span {
+  text-align: right;
+}
+.dw-report dl {
+  display: grid;
+  grid-template-columns: 0.85fr 1fr 1.4fr;
+  margin-block: 1em;
+  text-align: center;
+}
+.dw-report dl div {
+  display: flex;
+  flex-direction: column-reverse;
+  justify-content: flex-end;
+  gap: 4px;
+  min-width: 0;
+}
+.dw-report dl div + div {
+  border-left: 1px solid var(--line);
+}
+.dw-report dt {
+  font-size: clamp(11px, 3cqi, 14px);
+  overflow-wrap: anywhere;
+  text-wrap: balance;
+}
+.dw-report dd {
+  color: var(--ui-text);
+  font: 400 clamp(27px, 8cqi, 38px) / 1 var(--display);
+}
+.dw-report svg {
+  display: block;
+  width: 100%;
+  height: clamp(44px, 14cqi, 68px);
+  color: var(--lilac);
+  overflow: visible;
+}
+.dw-report figcaption {
+  margin-top: 6px;
+}
+.dw-report figcaption span + span {
+  white-space: nowrap;
+  color: var(--lilac);
+}
+.dw-report-note {
+  margin-top: 0.85em;
+  padding-top: 0.85em;
+  border-top: 1px solid var(--line);
+}
+.dw-result-practice {
+  color: var(--sub);
+  text-align: center;
+}
+
+/* A scored Daily Conquest result can be shared even when posting is off. */
+.dw-daily-actions {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 10px;
+  font-size: 14px;
+}
+.dw-daily-row h2 {
+  margin-right: auto;
+}
+.dw-share-btn {
+  min-height: 44px;
+  font-size: 17px;
+  padding-inline: 0.8em;
+  overflow-wrap: anywhere;
+}
+.dw-share-btn[aria-disabled] {
+  pointer-events: none;
+  color: var(--sub);
+  box-shadow: none;
+}
+.dw-daily-name,
+.dw-share-text {
+  color: var(--ui-text);
+  background: var(--ui-table-base);
+  border: 1px solid var(--control);
+  border-radius: 10px;
+  padding: 8px;
+  font: inherit;
+}
+.dw-daily-name {
+  flex: 1 1 8em;
+  min-width: 0;
+  min-height: 44px;
+  font-size: 16px;
+}
+.dw-share-text {
+  width: 100%;
+  resize: vertical;
+}
+.dw-daily-name:focus-visible,
+.dw-share-text:focus-visible {
+  outline: 3px solid var(--lilac);
+  outline-offset: 2px;
+}
+.dw-daily-live {
+  text-align: center;
+  min-height: 1.3em;
+  overflow-wrap: anywhere;
+}
+.result-error,
+.dw-daily-live-error {
+  color: var(--ui-danger);
+  background: var(--ui-panel-bg);
+  border-radius: 6px;
+}
+@container (max-width: 335px) {
+  .dw-daily-row h2 {
+    width: 100%;
+    text-align: center;
+  }
+}

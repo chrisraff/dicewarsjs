@@ -2,20 +2,21 @@
 /**
  * MapPreview tests
  *
- * Covers the PLAY / NEW MAP / ← BACK action dock (three verbs replacing the
- * old "Play this board? YES / NO" gate), the setup eyebrow, the way back out to
- * the title/setup screen (#180 — button + Escape), and the bot-load notice
- * banner that warns, before the player commits to the board, when a chosen
- * community bot failed to load and was replaced by the default AI.
+ * Covers setup and starting seat details, accepting or rerolling the board,
+ * returning to setup, and warnings for community bots that could not load.
  */
 
+import { readFileSync } from 'node:fs';
 import { h, render } from 'preact';
 import { act } from 'preact/test-utils';
+import { App } from '../../src/ui/App.jsx';
 import { MapPreview, describeSetup } from '../../src/ui/MapPreview.jsx';
 import { createGameStore } from '../../src/store/GameStore.js';
+import { crossroads } from '../helpers/tabletop.js';
 import { THEMES } from '../../src/renderer/themes.js';
 import { contrast, surface, WCAG } from '../helpers/contrast.js';
 
+const css = readFileSync('src/ui/mapPreview.css', 'utf8');
 let container;
 
 function renderPreview(overrides = {}) {
@@ -111,18 +112,54 @@ describe('describeSetup', () => {
 });
 
 describe('MapPreview', () => {
-  it('shows PLAY, NEW MAP and BACK — no yes/no question, no alert banner by default', () => {
+  it('reserves space for the controls and hands Pixi the new map slot when play starts', () => {
+    const store = createGameStore({
+      screen: 'mapPreview',
+      gameState: crossroads(),
+      playerNames: ['You', 'Conqueror', 'Blitz', 'Survivor'],
+    });
+    const controller = {
+      acceptMap: () => store.setState({ screen: 'playing', awaitingInput: 'selectFrom' }),
+    };
+    const boardRef = vi.fn();
+    container = document.createElement('div');
+    document.body.appendChild(container);
+    act(() => render(h(App, { store, controller, boardRef }), container));
+
+    const slot = container.querySelector('.dw-preview-map');
+    expect(slot).toBeTruthy();
+    expect(boardRef).toHaveBeenLastCalledWith(slot);
+    expect(container.querySelector('.preview-header').contains(backBtn())).toBe(true);
+    const dock = container.querySelector('.dw-preview-dock');
+    for (const control of [buttonByText('Play'), buttonByText('New map')]) {
+      expect(dock.contains(control)).toBe(true);
+    }
+    act(() => store.setState({ aiLoadWarnings: ['Using Balanced AI instead.'] }));
+    expect(dock.contains(container.querySelector('[role="alert"]'))).toBe(true);
+    expect(boardRef).toHaveBeenCalledOnce();
+
+    act(() => buttonByText('Play').click());
+    const playing = container.querySelector('.tt-map');
+    expect(playing).toBeTruthy();
+    expect(boardRef).toHaveBeenLastCalledWith(playing);
+    expect(slot.isConnected).toBe(false);
+  });
+
+  it('shows a map preview title and actions without an unnecessary alert', () => {
     renderPreview();
-    expect(buttonByText('PLAY')).toBeTruthy();
-    expect(buttonByText('NEW MAP')).toBeTruthy();
+    expect(buttonByText('Play')).toBeTruthy();
+    expect(buttonByText('New map')).toBeTruthy();
     expect(backBtn()).toBeTruthy();
-    expect(container.textContent).not.toContain('Play this board?');
+    expect(container.querySelector('h1').textContent).toBe('Map preview');
     expect(container.querySelector('[role="alert"]')).toBeNull();
   });
 
-  it('describes the current setup above the buttons (what BACK would change)', () => {
+  it('describes the setup on the focused Play button', () => {
     renderPreview({ config: { playerCount: 5, mapSize: 'large', difficulty: 'hard' } });
-    expect(container.textContent).toContain('5 players · large map · hard');
+    const description = document.activeElement.getAttribute('aria-describedby');
+    expect(document.getElementById(description).textContent).toContain(
+      '5 players · large map · hard'
+    );
   });
 
   it("describes the store's default setup", () => {
@@ -130,7 +167,7 @@ describe('MapPreview', () => {
     expect(container.textContent).toContain('7 players · medium map · standard');
   });
 
-  it("names the eyebrow's luck from the game being previewed (#179)", () => {
+  it("names the setup's luck from the game being previewed (#179)", () => {
     renderPreview({
       config: { playerCount: 4, mapSize: 'medium', difficulty: 'hard', luck: 1 },
       gameState: { config: { handicap: { playerId: 0, level: 1 } } },
@@ -152,29 +189,68 @@ describe('MapPreview', () => {
     expect(container.textContent).not.toContain('lucky');
   });
 
+  it('updates the opening color, land and turn order from the board and palette', () => {
+    const board = crossroads();
+    const { store } = renderPreview({ gameState: board });
+    const seat = container.querySelector('.preview-seat');
+    expect(seat.textContent).toContain('You’re Lavender');
+    expect(seat.textContent).toContain(
+      `${board.players[0].territoryCount} territories · You go first`
+    );
+    const badge = seat.querySelector('.tt-badge');
+    const original = badge.style.getPropertyValue('--seat');
+
+    act(() => store.setState({ preferences: { colorBlindMode: true } }));
+    expect(seat.textContent).toContain('You’re Blue');
+    expect(badge.style.getPropertyValue('--seat')).not.toBe(original);
+    const newBoard = {
+      ...board,
+      turnOrder: [1, 2, 3, 0],
+      players: board.players.map(p => (p.id === 0 ? { ...p, territoryCount: 1 } : p)),
+    };
+    act(() => store.setState({ gameState: newBoard }));
+    expect(seat.textContent).toContain('1 territory · You go fourth');
+    expect(document.activeElement).toBe(buttonByText('Play'));
+  });
+
+  it('identifies an AI match and its first seat with the same actions', () => {
+    const { onAccept, onReject } = renderPreview({
+      humanPlayerIndex: null,
+      gameState: { ...crossroads(), turnOrder: [1, 2, 0, 3] },
+    });
+    expect(container.textContent).toContain('AI vs AI');
+    expect(container.textContent).toContain('Coral goes first');
+    expect(container.textContent).not.toContain('You’re');
+    expect(document.activeElement).toBe(buttonByText('Watch'));
+    act(() => buttonByText('New map').click());
+    act(() => buttonByText('Watch').click());
+    expect(onReject).toHaveBeenCalledOnce();
+    expect(onAccept).toHaveBeenCalledOnce();
+  });
+
   it('PLAY starts the game and NEW MAP rerolls the board', () => {
     const { onAccept, onReject, onBack } = renderPreview();
 
-    act(() => buttonByText('PLAY').click());
+    act(() => buttonByText('Play').click());
     expect(onAccept).toHaveBeenCalledTimes(1);
 
-    act(() => buttonByText('NEW MAP').click());
+    act(() => buttonByText('New map').click());
     expect(onReject).toHaveBeenCalledTimes(1);
 
     expect(onBack).not.toHaveBeenCalled();
   });
 
-  it('focuses PLAY on arrival so Enter carries straight through from START', () => {
+  it('focuses PLAY on arrival so Enter carries straight through from Preview map', () => {
     renderPreview();
-    expect(document.activeElement).toBe(buttonByText('PLAY'));
+    expect(document.activeElement).toBe(buttonByText('Play'));
   });
 
-  it('offers a way back to the setup screen beside PLAY / NEW MAP', () => {
+  it('offers a way back to the setup screen', () => {
     const { onBack, onAccept, onReject } = renderPreview();
 
     const back = backBtn();
     expect(back).toBeTruthy();
-    expect(back.textContent).toContain('BACK');
+    expect(back.textContent).toContain('Back');
     act(() => back.click());
 
     expect(onBack).toHaveBeenCalledTimes(1);
@@ -190,7 +266,7 @@ describe('MapPreview', () => {
       render(h(MapPreview, { store, onAccept: vi.fn(), onReject: vi.fn() }), container);
     });
     expect(backBtn()).toBeNull();
-    expect(buttonByText('PLAY')).toBeTruthy();
+    expect(buttonByText('Play')).toBeTruthy();
   });
 
   it('returns to the setup screen on Escape', () => {
@@ -224,7 +300,7 @@ describe('MapPreview', () => {
     expect(onBack).not.toHaveBeenCalled();
   });
 
-  it('surfaces aiLoadWarnings as an alert banner so the fallback is not silent', () => {
+  it('announces bot replacements and lets keyboard users scroll a long warning list', () => {
     const message =
       'Player 2: community bot "broken/bot" could not load. Using Balanced AI instead.';
     renderPreview({ aiLoadWarnings: [message] });
@@ -232,6 +308,9 @@ describe('MapPreview', () => {
     const alert = container.querySelector('[role="alert"]');
     expect(alert).toBeTruthy();
     expect(alert.textContent).toContain('broken/bot');
+    expect(alert.tabIndex).toBe(0);
+    expect(alert.classList.contains('preview-warnings')).toBe(true);
+    expect(css).toMatch(/\.preview-warnings\s*\{[^}]*overflow-y: auto/);
   });
 });
 
@@ -246,8 +325,9 @@ describe('MapPreview — bot-load warning legibility (#220)', () => {
 
   it('backs the warning with the overlay token rather than a fixed black', () => {
     renderPreview({ aiLoadWarnings: ['Player 2: community bot could not load.'] });
-    expect(banner().style.background).toBe('var(--ui-overlay-bg)');
-    expect(banner().style.color).toBe('var(--ui-text)');
+    expect(banner().matches('.preview-warnings > div')).toBe(true);
+    expect(css).toMatch(/\.preview-warnings > div\s*\{[^}]*background: var\(--ui-overlay-bg\)/);
+    expect(css).toMatch(/\.preview-warnings > div\s*\{[^}]*color: var\(--ui-text\)/);
   });
 
   it.each(['dark', 'light'])('reads at 4.5:1 on the %s theme', name => {

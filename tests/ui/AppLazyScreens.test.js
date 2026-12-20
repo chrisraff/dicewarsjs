@@ -41,12 +41,12 @@ describe('App lazy-loaded Arena/Tournament screens', () => {
   it('shows the Suspense fallback, then mounts the Arena screen', async () => {
     renderAppAt('arena');
 
-    // The lazy chunk has not resolved yet → the fallback is on screen, ARENA is not.
+    // The lazy chunk has not resolved yet → the fallback is on screen, Arena is not.
     expect(container.textContent).toContain('Loading');
     expect(heading()).toBeUndefined();
 
     // Once the dynamic import resolves, Suspense swaps in the real screen.
-    await vi.waitFor(() => expect(heading()).toBe('ARENA'), { timeout: 3000 });
+    await vi.waitFor(() => expect(heading()).toBe('Arena'), { timeout: 3000 });
     expect(container.textContent).not.toContain('Loading');
   });
 
@@ -54,7 +54,7 @@ describe('App lazy-loaded Arena/Tournament screens', () => {
     renderAppAt('tournament');
     expect(container.textContent).toContain('Loading');
 
-    await vi.waitFor(() => expect(heading()).toBe('TOURNAMENT'), { timeout: 3000 });
+    await vi.waitFor(() => expect(heading()).toBe('Tournament'), { timeout: 3000 });
     expect(container.textContent).not.toContain('Loading');
   });
 });

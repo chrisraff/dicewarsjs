@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 560" fill="none" stroke="#b3acf9" opacity=".26">
+  <defs>
+    <path id="wave" stroke-width="2.4" stroke-linecap="round" d="M-14 0q4 5 9 0 4 5 9 0 4 5 9 0M-7 7q4 5 9 0 4 5 9 0"/>
+  </defs>
+  <use href="#wave" transform="translate(39 77) scale(.7)"/>
+  <use href="#wave" transform="translate(115 118) scale(.55)"/>
+  <use href="#wave" transform="translate(24 334) scale(.72)"/>
+  <use href="#wave" transform="translate(68 406) scale(.8)"/>
+  <use href="#wave" transform="translate(216 364) scale(.65)"/>
+  <use href="#wave" transform="translate(419 530) scale(.9)"/>
+  <use href="#wave" transform="translate(539 412) scale(.8)"/>
+  <use href="#wave" transform="translate(525 188) scale(.7)"/>
+  <use href="#wave" transform="translate(313 84) scale(.6)"/>
+  <path d="M-20 205Q113 184 167 43M484 572Q580 506 596 369T856 188" stroke-width="1.7" stroke-dasharray="5 10" opacity=".44"/>
+</svg>

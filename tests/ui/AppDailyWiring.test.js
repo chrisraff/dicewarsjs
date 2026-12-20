@@ -5,12 +5,13 @@
  * DailyConquest.test.js proves each daily component reports its clicks, and the
  * controller tests prove each method does what it says; neither sees which
  * controller method App actually wired to which prop. Wiring PLAY DAILY to
- * `startNewGame`, or PRACTICE AGAIN to `startDailyGame`, would leave both
+ * `startNewGame`, or Practice again to `startDailyGame`, would leave both
  * suites green and quietly hand out a second scored attempt — so assert the
  * hookup itself against a stub controller (the AppQuitWiring pattern).
  */
 import { h, render } from 'preact';
 import { act } from 'preact/test-utils';
+import { mockDialogs } from '../helpers/dialog.js';
 import { App } from '../../src/ui/App.jsx';
 import { createGameStore } from '../../src/store/GameStore.js';
 import { createDailyChallenge } from '../../src/game/dailyChallenge.js';
@@ -118,32 +119,46 @@ const byText = label =>
   [...container.querySelectorAll('button')].find(b => b.textContent.startsWith(label));
 
 describe('App — the daily card on the title screen', () => {
-  it('starts today’s daily board rather than an ordinary game', () => {
-    const { controller } = renderApp({ screen: 'title' });
+  mockDialogs();
 
-    act(() => byText('PLAY DAILY').click());
+  it.each(['Play daily', 'Practice'])(
+    'opens Daily Conquest and routes %s to today’s daily board',
+    label => {
+      if (label === 'Practice') {
+        readDailyRecord.mockReturnValue(dailyGameOverState().dailyResult);
+      }
+      const { controller } = renderApp({ screen: 'title' });
 
-    expect(controller.startDailyGame).toHaveBeenCalledWith('2026-09-07');
-    expect(controller.startNewGame).not.toHaveBeenCalled();
-  });
+      act(() => container.querySelector('button[aria-labelledby="dw-daily-title"]').click());
+      expect(controller.startDailyGame).not.toHaveBeenCalled();
+      const dialog = container.querySelector('dialog[open][aria-label="Daily Conquest"]');
+      const start = dialog.querySelector('.home-primary');
+      expect(start.textContent).toBe(label);
+
+      act(() => start.click());
+
+      expect(controller.startDailyGame).toHaveBeenCalledExactlyOnceWith('2026-09-07');
+      expect(controller.startNewGame).not.toHaveBeenCalled();
+    }
+  );
 });
 
 describe('App — the game-over screen', () => {
-  it('routes PRACTICE AGAIN on a daily through retryGame', () => {
+  it('routes Practice again on a daily through retryGame', () => {
     const { controller } = renderApp(dailyGameOverState());
 
-    act(() => byText('PRACTICE AGAIN').click());
+    act(() => byText('Practice again').click());
 
     expect(controller.retryGame).toHaveBeenCalledTimes(1);
     // The scored attempt is spent; nothing here may start a new daily.
     expect(controller.startDailyGame).not.toHaveBeenCalled();
   });
 
-  it('routes TRY AGAIN on an ordinary game through the same method', () => {
+  it('routes Try again on an ordinary game through the same method', () => {
     const state = dailyGameOverState({ dailyChallenge: null, dailyResult: null });
     const { controller } = renderApp(state);
 
-    act(() => byText('TRY AGAIN').click());
+    act(() => byText('Try again').click());
 
     expect(controller.retryGame).toHaveBeenCalledTimes(1);
   });
@@ -156,7 +171,7 @@ describe('App — the game-over screen', () => {
     input.value = 'ACE';
     act(() => input.dispatchEvent(new Event('input', { bubbles: true })));
     await act(async () => {
-      byText('POST').click();
+      byText('Post').click();
       for (let i = 0; i < 5; i += 1) await Promise.resolve();
     });
 
@@ -165,7 +180,7 @@ describe('App — the game-over screen', () => {
 });
 
 describe('App — the playing screen', () => {
-  it('mounts the supply panel over the board', () => {
+  it('mounts the turn tracker and supply controls', () => {
     const state = createGame({ seed: 17, playerCount: 4 });
     renderApp({
       screen: 'playing',
@@ -174,11 +189,11 @@ describe('App — the playing screen', () => {
       awaitingInput: 'selectFrom',
     });
 
-    expect(container.querySelector('aside[aria-label="Your supply"]')).toBeTruthy();
+    expect(container.querySelector('aside[aria-label="Turn and supply"]')).toBeTruthy();
   });
 
   it('leaves it off every other screen', () => {
     renderApp({ screen: 'title' });
-    expect(container.querySelector('aside[aria-label="Your supply"]')).toBeNull();
+    expect(container.querySelector('aside[aria-label="Turn and supply"]')).toBeNull();
   });
 });

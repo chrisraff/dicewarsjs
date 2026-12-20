@@ -9,12 +9,14 @@ import { App } from './ui/App.jsx';
 import { GameRenderer } from './renderer/GameRenderer.js';
 import { createGameStore } from './store/GameStore.js';
 import { createGameController } from './controller/GameController.js';
+import { openSharedReplay } from './controller/sharedReplay.js';
 import { createTitleAttractMode, ATTRACT_SCREENS } from './controller/TitleAttractMode.js';
 import { createSoundManager } from './audio/SoundManager.js';
 import { createPreferencesManager } from './store/PreferencesManager.js';
 import { createKeyboardController } from './controller/KeyboardController.js';
 import { createCanvasPointerDown } from './controller/canvasPointer.js';
 import { applyThemeVars } from './ui/applyThemeVars.js';
+import { fitViewport } from './ui/fitViewport.js';
 
 async function main() {
   // Create the shared store
@@ -56,6 +58,7 @@ async function main() {
       gameRenderer = new GameRenderer();
       await gameRenderer.init(canvas);
     } catch (err) {
+      gameRenderer = null;
       console.error('PixiJS renderer failed to initialize:', err);
       store.setState({
         error: 'Graphics failed to initialize. Your browser may not support WebGL.',
@@ -79,10 +82,25 @@ async function main() {
       gameRenderer.setColorBlindMode(prefs.colorBlindMode);
       gameRenderer.setDiceDisplayMode(prefs.diceDisplayMode);
     });
+
+    // A preview changes the guide layer only. The controller owns legal moves.
+    store.subscribe((state, prev) => {
+      if (
+        state.attackPreview !== prev.attackPreview ||
+        state.supplyGroup !== prev.supplyGroup ||
+        state.preferences.showConnections !== prev.preferences.showConnections
+      ) {
+        gameRenderer.setAttackPreview(
+          state.attackPreview,
+          state.supplyGroup,
+          state.preferences.showConnections !== 'off'
+        );
+      }
+    });
   }
 
-  // Create the game controller
   const controller = createGameController(store, gameRenderer, soundManager, preferencesManager);
+  if (gameRenderer) openSharedReplay(store, controller);
 
   /*
    * Board hints are gated on a preference, so toggling it mid-game has to reach
@@ -99,7 +117,7 @@ async function main() {
   });
 
   /*
-   * Background AI game behind the title and bot-hub screens (ATTRACT_SCREENS).
+   * Background AI game behind the bot-hub screens (ATTRACT_SCREENS).
    * Owns a private engine state (never touches store.gameState) and runs only
    * on those screens, so it can't fight the controller for the renderer.
    */
@@ -117,33 +135,42 @@ async function main() {
   if (canvas) {
     canvas.addEventListener(
       'pointerdown',
-      createCanvasPointerDown({ renderer: gameRenderer, keyboard, controller })
+      createCanvasPointerDown({ renderer: gameRenderer, keyboard, controller, store })
     );
   }
 
   /*
-   * Only show PixiJS canvas on screens that render the game board.
-   * Update this list when adding new screens that need the canvas.
-   * ATTRACT_SCREENS (title + the bot-hub screens) show the board too: the
-   * attract-mode background game runs behind their scrimmed chrome.
+   * The illustrated title has its own backdrop. Show PixiJS for the live
+   * boards on the bot hubs and for the player's game and replays.
    */
   if (canvas) {
     const gameScreens = [...ATTRACT_SCREENS, 'playing', 'gameOver', 'mapPreview', 'replay'];
-    store.subscribe((state, prev) => {
-      const shouldShow = gameScreens.includes(state.screen);
+    function syncCanvas({ screen }, prev) {
+      if (screen === prev?.screen) return;
+      const shouldShow = gameScreens.includes(screen);
       canvas.style.display = shouldShow ? 'block' : 'none';
+      gameRenderer?.setRendering(shouldShow);
       // Canvas reports 0 dimensions while display:none; force PixiJS to recalculate on transition
-      if (shouldShow && !gameScreens.includes(prev.screen)) {
+      if (shouldShow && prev && !gameScreens.includes(prev.screen)) {
         window.dispatchEvent(new Event('resize'));
       }
-    });
+    }
+    syncCanvas(store.getState());
+    store.subscribe(syncCanvas);
   }
 
   // Mount Preact UI
   const appRoot = document.getElementById('app');
   if (appRoot) {
+    fitViewport(appRoot);
     render(
-      <App store={store} controller={controller} preferencesManager={preferencesManager} />,
+      <App
+        store={store}
+        controller={controller}
+        preferencesManager={preferencesManager}
+        boardRef={gameRenderer && (element => gameRenderer.setBoardViewport(element))}
+        rollRef={gameRenderer && (element => gameRenderer.setRollViewport(element))}
+      />,
       appRoot
     );
   }
@@ -153,11 +180,10 @@ main().catch(err => {
   console.error('[DiceWars] Fatal initialization error:', err);
   const appRoot = document.getElementById('app');
   if (appRoot) {
-    appRoot.style.pointerEvents = 'auto';
     appRoot.innerHTML =
-      '<div style="color:#e94560;padding:2rem;font-family:sans-serif;text-align:center;">' +
-      '<h1>Failed to start DiceWars</h1>' +
-      '<p>Please refresh the page. Check the browser console for details.</p>' +
-      '</div>';
+      '<main class="tt-message" role="alert"><div class="tt-card">' +
+      '<p>Couldn’t start Dice Wars.</p><p>Reload the page to try again.</p>' +
+      '<button type="button" class="tt-button tt-gold">Reload</button></div></main>';
+    appRoot.querySelector('button').addEventListener('click', () => window.location.reload());
   }
 });

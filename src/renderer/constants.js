@@ -6,40 +6,23 @@
  * @module renderer/constants
  */
 
-/** Player color palette (indexed 0-7), matching the legacy game exactly. */
+/** The same seat order is used by the board, setup, replay and turn tracker. */
 export const PLAYER_COLORS = [
-  0xb37ffe, // 0: Lavender (light purple)
-  0xb3ff01, // 1: Lime green
-  0x009302, // 2: Dark green
-  0xff7ffe, // 3: Magenta/pink
-  0xff7f01, // 4: Orange
-  0xb3fffe, // 5: Cyan
-  0xffff01, // 6: Yellow
-  0xff5858, // 7: Red
+  0xb294ff, 0xff826e, 0xffcc55, 0x52d9b6, 0x71c6ff, 0xf892c6, 0xc0dd66, 0xdba27d,
 ];
 
-/** Player color palette as CSS hex strings. */
-export const PLAYER_COLORS_CSS = [
-  '#b37ffe',
-  '#b3ff01',
-  '#009302',
-  '#ff7ffe',
-  '#ff7f01',
-  '#b3fffe',
-  '#ffff01',
-  '#ff5858',
-];
+const cssColor = color => `#${color.toString(16).padStart(6, '0')}`;
+export const PLAYER_COLORS_CSS = PLAYER_COLORS.map(cssColor);
 
-/** Human-readable names for each player color, indexed like PLAYER_COLORS. */
 export const PLAYER_COLOR_NAMES = [
   'Lavender',
+  'Coral',
+  'Amber',
+  'Teal',
+  'Sky blue',
+  'Pink',
   'Lime',
-  'Green',
-  'Magenta',
-  'Orange',
-  'Cyan',
-  'Yellow',
-  'Red',
+  'Copper',
 ];
 
 /**
@@ -58,16 +41,7 @@ export const COLORBLIND_PLAYER_COLORS = [
 ];
 
 /** Color-blind safe palette as CSS hex strings. */
-export const COLORBLIND_PLAYER_COLORS_CSS = [
-  '#0072b2',
-  '#e69f00',
-  '#009e73',
-  '#f0e442',
-  '#cc79a7',
-  '#56b4e9',
-  '#d55e00',
-  '#000000',
-];
+export const COLORBLIND_PLAYER_COLORS_CSS = COLORBLIND_PLAYER_COLORS.map(cssColor);
 
 /** Human-readable names for the color-blind palette, indexed alike. */
 export const COLORBLIND_PLAYER_COLOR_NAMES = [
@@ -82,43 +56,17 @@ export const COLORBLIND_PLAYER_COLOR_NAMES = [
 ];
 
 /** Territory border color. */
-export const BORDER_COLOR = 0x222244;
+export const BORDER_COLOR = 0x181635;
 
 /** Territory border line width (before scaling). */
-export const BORDER_WIDTH = 4;
-
-/** Attack highlight border color. */
-export const HIGHLIGHT_COLOR = 0xff0000;
-
-/** Attack highlight fill color. */
-export const HIGHLIGHT_FILL = 0x000000;
+export const BORDER_WIDTH = 3;
 
 /** Base canvas dimensions (before responsive scaling). */
 export const BASE_WIDTH = 840;
 export const BASE_HEIGHT = 840;
 
-/** Height reserved for the HUD bar at the bottom of the viewport. Keep in sync with GameHUD.jsx. */
+/** Matching vertical margins for the board where no map slot is set (bot hubs, game over). */
 export const HUD_BAR_HEIGHT = 50;
-
-/**
- * The custom property the mounted GameHUD publishes its measured bar height as.
- * GameOverlay and GameRenderer read it and fall back to HUD_BAR_HEIGHT.
- */
-export const HUD_BAR_HEIGHT_VAR = '--dw-hud-bar-height';
-
-/**
- * The custom property the mounted SupplyStatus publishes its measured panel
- * height as — the same contract as HUD_BAR_HEIGHT_VAR, at the other end of the
- * board. GameRenderer reads it and reserves that band at the TOP, so a Large
- * map on a short window is scaled and centered below the panel instead of
- * sliding under it.
- *
- * There is no constant fallback to pair with it: the panel is mounted only on
- * the playing screen, and every other context (the title board, the game-over
- * screen, a headless render) reserves nothing at all — so an absent property
- * means zero rather than a default height.
- */
-export const SUPPLY_PANEL_HEIGHT_VAR = '--dw-supply-panel-height';
 
 /** Hex cell pixel dimensions (before scaling). */
 export const CELL_WIDTH = 27;

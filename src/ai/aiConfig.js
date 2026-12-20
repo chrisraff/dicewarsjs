@@ -13,6 +13,8 @@
  * staying hidden on the arena side — the two registries' hidden sets intentionally differ.
  */
 
+import { adaptModernBot } from '../arena/modernBotAdapter.js';
+
 // Loader functions for each AI strategy using dynamic import
 export const load_ai_default = async () => (await import('./ai_default.js')).ai_default;
 export const load_ai_defensive = async () => (await import('./ai_defensive.js')).ai_defensive;
@@ -27,7 +29,7 @@ export const load_ai_expectimax = async () => (await import('./ai_expectimax.js'
  * `adaptModernBot` — the same reverse adapter community bots use. That tags them
  * `__modernBot` so the in-game `runAI` loop drives them with a sanitized BotState
  * instead of a legacy game view (which they cannot read — an unwrapped modern bot would
- * throw every turn). The arena/tournament screens use the RAW bots from `builtInBots.js`,
+ * throw every turn). The arena/tournament screens use the raw bots from `competitiveBots.js`,
  * whose consumers already call `fn(botState)` directly, so no wrapper is needed there.
  *
  * Each persona ships its own weights: Conqueror the encoding-v3 net ([D-31], the strongest
@@ -37,17 +39,14 @@ export const load_ai_expectimax = async () => (await import('./ai_expectimax.js'
  */
 export const load_ai_conqueror = async () => {
   const { ai_conqueror } = await import('./ai_conqueror.js');
-  const { adaptModernBot } = await import('../arena/modernBotAdapter.js');
   return adaptModernBot(ai_conqueror, 'ai_conqueror');
 };
 export const load_ai_blitz = async () => {
   const { ai_blitz } = await import('./ai_blitz.js');
-  const { adaptModernBot } = await import('../arena/modernBotAdapter.js');
   return adaptModernBot(ai_blitz, 'ai_blitz');
 };
 export const load_ai_survivor = async () => {
   const { ai_survivor } = await import('./ai_survivor.js');
-  const { adaptModernBot } = await import('../arena/modernBotAdapter.js');
   return adaptModernBot(ai_survivor, 'ai_survivor');
 };
 
@@ -105,10 +104,10 @@ export const AI_STRATEGIES = {
    * Revived for the difficulty-mode lineups (#167): weak bots the Easy preset
    * uses, listed at the bottom of the picker's General section so Custom mode
    * can reproduce and tweak any preset. They stay OFF competitive surfaces —
-   * builtInBots.js still flags them `hidden` there, so Arena/Tournament, the
+   * competitiveRoster.js still flags them `hidden` there, so Arena/Tournament, the
    * CLI arena field, and the online tournament keep the curated 7. The two
    * registries' hidden flags diverge deliberately: aiConfig.hidden = "not
-   * offered in the game-setup picker"; builtInBots.hidden = "not on
+   * offered in the game-setup picker"; competitiveRoster.js's hidden = "not on
    * competitive surfaces".
    */
   ai_defensive: {
@@ -133,7 +132,7 @@ export const AI_STRATEGIES = {
    * reads as a duplicate (#164) — that reasoning covers Custom mode too (#167).
    * getAIStrategiesByCategory() filters `hidden`, but the entry stays
    * registered: getAIById/getAIImplementation still resolve it, and the mirror
-   * flag lives in builtInBots.js for the arena side.
+   * flag lives in competitiveRoster.js for the arena side.
    */
   ai_expectimax: {
     id: 'ai_expectimax',
@@ -150,7 +149,7 @@ export const AI_STRATEGIES = {
    * single reactive forward pass (no search), so it plays on learned instinct. Conqueror
    * is the balanced flagship — since the [D-31] encoding-v3 ship, the strongest net
    * head-to-head; Blitz closes games fast; Survivor outlasts the field. The internal PPO/BC
-   * nets are hidden — see builtInBots.js.
+   * nets are hidden in competitiveRoster.js and bound in builtInBots.js.
    *
    * The rank claims in the descriptions are measured, not aspirational (#157 ladder
    * honesty; RESULTS.md 2026-07-10 fresh-seed matrix): in the shipped six-bot field

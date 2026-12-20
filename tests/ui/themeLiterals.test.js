@@ -1,31 +1,10 @@
 /**
- * Theme-blind color literal guard (#220)
- *
- * The DOM UI is themed entirely through `var(--ui-*)` custom properties, so a
- * hard-coded black or white in a `STYLE` object silently pins one theme's
- * assumptions into a screen: a dark text shadow that turns into a smudge under
- * the light theme's navy text, a 30%-white hairline that the light theme's pale
- * bar swallows whole. Those read fine in the dark theme, which is the one
- * everybody develops in, so they only surface when someone flips the switch.
- *
- * This is the tripwire. Every `.js` and `.jsx` file under `src/ui/` is scanned
- * for the pure black/white literals, comments excluded, and compared against an
- * explicit allowance. `.js` is in scope because the theming layer itself lives
- * there — `applyThemeVars.js` is what writes the `--ui-*` values every other
- * file reads, so it is the last place a literal should go unwatched.
- *
- * Two checks hold an allowance to its file. The per-file comparison is `<=`, so
- * *retiring* a literal never fails with a confusing "too many" message; the
- * ratchet below fails instead, and says "lower max". Together they make every
- * entry an exact count rather than a ceiling with room in it: a new literal
- * fails, and a removed one fails until the number follows it down.
- *
- * Everything in ALLOWED is a literal that is genuinely theme-independent — art,
- * the classic-button identity face, an offset+blur drop shadow — or is somebody
- * else's open item, noted as such. It is not a list of things to get around to.
+ * Theme-blind color literal guard (#220). Scan every JavaScript module in the
+ * DOM UI, including the palette bridge. Color and shadow styling lives in the
+ * stylesheets, where both themes can resolve the same control's tokens.
  */
 
-import { readdirSync, readFileSync, existsSync } from 'node:fs';
+import { readdirSync, readFileSync } from 'node:fs';
 import { join, relative, resolve } from 'node:path';
 
 const UI_DIR = resolve(process.cwd(), 'src/ui');
@@ -47,62 +26,6 @@ const UI_DIR = resolve(process.cwd(), 'src/ui');
  */
 const BANNED =
   /#(?:ffffff|fff)(?:[0-9a-f]{2}|[0-9a-f])?(?![0-9a-f])|#(?:000000|000)(?:[0-9a-f]{2}|[0-9a-f])?(?![0-9a-f])|rgba?\(\s*0\s*,\s*0\s*,\s*0\s*[,)]|rgba?\(\s*255\s*,\s*255\s*,\s*255\s*[,)]|(?::\s*|['"`]|\d(?:px|em|rem|%)\s+|\bsolid\s+)(?:white|black)(?![\w-])/gi;
-
-/**
- * What each file is allowed to carry, and why. `max` is the file's exact count,
- * held there from both sides by the per-file check and the ratchet — so a
- * literal that goes away takes its number down with it.
- */
-const ALLOWED = {
-  'ErrorBoundary.jsx': {
-    max: 1,
-    why: 'White on the accent recovery button. #224 owns this screen’s palette.',
-  },
-  'GameOverlay.jsx': {
-    max: 1,
-    why: 'White END TURN ink on the accent fill — measured in GameOverlay.test.js, same value in both themes.',
-  },
-  'OnlineLeaderboardScreen.jsx': {
-    max: 1,
-    why: 'The compact .dw-btn face: its drop edge is part of the classic-button identity, fixed across themes.',
-  },
-  'QuitConfirm.jsx': {
-    max: 1,
-    why: 'Offset+blur drop shadow lifting the card off the scrim — a shadow, not a surface color.',
-  },
-  'ReplayViewer.jsx': {
-    max: 1,
-    why: 'White on the accent control. #224 owns the replay viewer.',
-  },
-  'RulesModal.jsx': {
-    max: 3,
-    why: 'Two mask-image gradient stops (opacity, not paint) plus the card’s drop shadow.',
-  },
-  'SettingsPanel.jsx': {
-    max: 2,
-    why: 'The chrome die’s black pips and the panel’s drop shadow.',
-  },
-  'TitleScreen.jsx': {
-    max: 1,
-    why: 'Offset+blur drop shadow under the wordmark.',
-  },
-  'applyThemeVars.js': {
-    max: 2,
-    why: 'The bevel stack’s ground drop shadow under the extrusion — a shadow, not a surface color, and the same on both themes.',
-  },
-  'menuChrome.jsx': {
-    max: 4,
-    why: 'The .dw-btn white face and its three drop edges (rest, active, disabled) — deliberate identity chrome.',
-  },
-  'rulesArt.jsx': {
-    max: 1,
-    why: 'Drawn art: the dice numeral inside the accent-filled hex of the rules diagram.',
-  },
-  'titleArt.jsx': {
-    max: 5,
-    why: 'The wordmark SVG art, deliberately identical in both themes.',
-  },
-};
 
 /** Every .js and .jsx under src/ui, recursively, as absolute paths. */
 function uiFiles(dir = UI_DIR) {
@@ -137,16 +60,6 @@ function findLiterals(path) {
   return hits;
 }
 
-const FIX_HINT = [
-  'Color it with a theme token instead:',
-  'var(--ui-text-halo) for text sitting on the board,',
-  'var(--ui-border) for hairlines,',
-  'var(--ui-overlay-bg) for fills,',
-  'var(--ui-text) / var(--ui-text-muted) for ink.',
-  'If the literal really is theme-independent (drawn art, the .dw-btn face, an',
-  'offset+blur drop shadow), add it to ALLOWED in this file with a reason.',
-].join(' ');
-
 describe('theme-blind color literals (#220)', () => {
   const files = uiFiles().sort();
 
@@ -155,61 +68,11 @@ describe('theme-blind color literals (#220)', () => {
   });
 
   it.each(files.map(path => [relative(UI_DIR, path), path]))(
-    '%s carries no unallowed black/white literal',
-    (name, path) => {
-      const hits = findLiterals(path);
-      const allowance = ALLOWED[name]?.max ?? 0;
-      /*
-       * The value under test is the report itself, empty when the file is
-       * within its allowance: lint bars expect()'s message argument, so the
-       * explanation has to travel as the compared value to reach whoever
-       * broke this.
-       */
-      const report =
-        hits.length <= allowance
-          ? ''
-          : `${name} has ${hits.length} theme-blind color literal(s) — ${hits.join(', ')} — ` +
-            `against an allowance of ${allowance}. ${FIX_HINT}`;
-      expect(report).toBe('');
+    '%s uses theme tokens for dark and light surfaces',
+    (_, path) => {
+      expect(findLiterals(path)).toEqual([]);
     }
   );
-
-  /*
-   * The allowlist has to decay with the code it describes: a file renamed or
-   * deleted leaves behind an entry that would silently grant its allowance to
-   * nothing, and the reason it carried goes stale unread.
-   */
-  it('has no allowlist entry for a file that no longer exists', () => {
-    const stale = Object.keys(ALLOWED).filter(name => !existsSync(join(UI_DIR, name)));
-    expect(stale).toEqual([]);
-  });
-
-  /*
-   * The other half of that decay, and the reason `<=` above is safe: an
-   * allowance left standing after its literal was retired is slack, and slack
-   * is room for exactly the literal this guard exists to stop — worst of all
-   * in the file somebody just finished cleaning. Removing a literal means
-   * lowering its `max` in the same breath. A vanished file is skipped rather
-   * than read — that failure belongs to the stale-entry check above, which
-   * names it properly instead of throwing ENOENT here.
-   */
-  it('has no allowlist entry looser than the file needs', () => {
-    const slack = Object.entries(ALLOWED)
-      .filter(([name]) => existsSync(join(UI_DIR, name)))
-      .map(([name, { max }]) => ({ name, max, used: findLiterals(join(UI_DIR, name)).length }))
-      .filter(({ max, used }) => max > used)
-      .map(
-        ({ name, max, used }) => `${name} allows ${max - used} more than it carries — max: ${used}`
-      );
-    expect(slack).toEqual([]);
-  });
-
-  it('gives every allowlist entry a reason', () => {
-    const unexplained = Object.entries(ALLOWED)
-      .filter(([, entry]) => !entry.why)
-      .map(([name]) => name);
-    expect(unexplained).toEqual([]);
-  });
 });
 
 /*
@@ -252,12 +115,6 @@ describe('the theme-blind literal pattern', () => {
     expect(matches(text)).toBe(false);
   });
 
-  /*
-   * The other half of a hit: a literal named in prose (this file's own ALLOWED
-   * reasons, or a comment recording what a line used to be) must not count as
-   * the literal, while a `https://` in live code has to survive the line-comment
-   * pass intact.
-   */
   it('blanks comments without moving the code around them', () => {
     const source = [
       '/* was #fff */',

@@ -1,17 +1,16 @@
 /**
  * Keyboard Controller
  *
- * The board's keyboard behaviour that is not already native: arrow keys move
- * focus between neighboring territories, Escape cancels a half-made attack, and
- * E ends the turn.
+ * Arrow keys move focus between neighboring territories. Escape dismisses
+ * the largest group or clears a pending attack. E ends the turn.
  *
  * Everything else is the browser's, because since #211 the board IS real DOM.
  * `BoardFocus` renders one visually hidden `<button>` per live territory, and
- * App renders it between GameHUD and GameOverlay, so document order is the tab
- * order — settings die → QUIT → RULES → own territories ascending → END TURN —
- * and Tab simply walks it. Enter and Space are the focused button's own
- * activation, whose click reaches `handleTerritoryClick` the same way a canvas
- * click does. Neither key is touched here.
+ * Tab walks the player's territories in document order. With a pending attack,
+ * the target becomes the board's single tab stop and Roll dice follows it.
+ * Enter and Space activate the focused button natively. A territory button's
+ * click reaches `handleTerritoryClick` the same way a canvas click does.
+ * By default, activating the previewed target again also confirms the move.
  *
  * `store.focusedAreaId` is therefore a mirror of DOM focus rather than a
  * position of its own: the `focusin` listener writes the id and paints the
@@ -71,8 +70,7 @@
  * page — which is also what lets E through, where browse mode would have spent
  * it on "next form field".
  *
- * E is the shortcut past the tab walk: Tab reaches END TURN one territory at a
- * time — one press per territory — for the one thing every turn ends with. It
+ * E is the shortcut past the tab walk to END TURN. It
  * fires from the board and from any focused button or link — none of them
  * consume letters, and END TURN advertises the key through `aria-keyshortcuts`,
  * so it has to work on the very control that announces it — but never from a
@@ -80,26 +78,23 @@
  * which owns its own letters, and never with a modifier held, so it never
  * shadows a browser shortcut.
  *
- * Escape is shared with the quit-to-title confirm (#181). Unlike the rest it is
- * *handled* wherever focus is — a half-made attack has to be cancellable from a
- * focused button too — but it is only *claimed* when it actually cancelled one;
- * an uncancelled Escape is what QuitConfirm's window-level handler, later in the
+ * Escape is shared with the quit-to-title confirm (#181). It is handled
+ * wherever focus is and claimed only when it dismissed a group or selection.
+ * An uncancelled Escape is what QuitConfirm's window-level handler, later in the
  * bubble path, listens for to raise "Abandon this game?". The cancel itself is
- * GameController's (`controller.cancelSelection()`), because a click on water
- * runs the same three steps and one owner is how the two stay in step (#211
- * follow-up 16); this file decides only that Escape is what asks for it.
+ * GameController's (`controller.cancelSelection()`), shared with clicking
+ * water or pressing Clear.
  *
  * While that dialog, the "How to play" card or the settings dropdown is open
  * this controller takes no keys at all — E would otherwise end the turn behind
- * the open dropdown, from the die button it fires from like any other (#211
+ * the open dropdown, from the Settings button it fires from like any other (#211
  * item 8).
- * The two dialogs trap focus as well; the dropdown does not, so Enter on a
- * territory button still plays there — that is the button's own click.
+ * The two dialogs trap focus. The dropdown closes when focus leaves it.
  *
  * Four behaviours that read as bugs and are not:
  *
- *   - After a MOUSE click on QUIT → KEEP PLAYING, QuitConfirm restores focus to
- *     the QUIT button — that is where focus came from, on browsers that focus a
+ *   - After a MOUSE click on the logo → Keep playing, QuitConfirm restores focus to
+ *     the logo button — that is where focus came from, on browsers that focus a
  *     button on click — so the arrows are dead until Tab or a click moves focus
  *     off it. Native button semantics; the focus listeners have already taken
  *     the ring down, so nothing is left pointing at a territory the keys cannot
@@ -125,7 +120,7 @@
  *     the thing that would otherwise have blurred the board to `<body>` and sent
  *     the next arrow back to the first own territory. That is what makes mixed
  *     use work: select the source with Enter, click the target with the mouse,
- *     and the ring is on the target — which after a win is yours. It moves
+ *     and the ring is on the target, which the click has only previewed. It moves
  *     whenever the board holds focus and the button is the primary one,
  *     including during an AI turn or a battle
  *     animation, when the arrows are frozen and a click is the only way left to
@@ -250,6 +245,9 @@ export function createKeyboardController(store, controller, renderer) {
   }
 
   function handleKeyDown(e) {
+    // A capture listener can close the rules card before this key bubbles here.
+    // The card has already consumed Escape even though rulesOpen is false again.
+    if (e.defaultPrevented) return;
     const state = store.getState();
     if (state.screen !== 'playing') return;
     /*
@@ -259,8 +257,10 @@ export function createKeyboardController(store, controller, renderer) {
      * handler can close it. The dropdown is the odd one out for everything
      * else — it has no scrim and no focus trap, so a click on the board both
      * lands and closes it, and Enter on a territory button it left focused
-     * still plays (the button's own click) — which is why handleTerritoryClick
-     * reads only the first two flags (#211 item 8).
+     * still reaches handleTerritoryClick (the button's own click), so it can
+     * select or preview, though confirmAttack refuses to roll while the flag is
+     * set — which is why handleTerritoryClick reads only the first two flags
+     * (#211 item 8).
      */
     if (state.quitConfirmOpen || state.rulesOpen || state.settingsOpen) return;
     if (state.animationPhase !== 'idle') return;
@@ -302,16 +302,16 @@ export function createKeyboardController(store, controller, renderer) {
         e.preventDefault();
         controller.endHumanTurn();
         break;
-      case 'Escape':
-        /*
-         * Handled wherever focus is, but only claimed when there was actually a
-         * selection to cancel; an uncancelled Escape is what QuitConfirm
-         * listens for (#181). The cancel is the controller's — a click on water
-         * asks for the same three steps, so the two inputs share one owner
-         * rather than each keeping a copy of the order (#211 follow-up 16).
-         */
-        if (controller.cancelSelection()) e.preventDefault();
+      case 'Escape': {
+        // A transient Roll or Clear button will unmount. Return to the
+        // associated territory before the browser drops focus to the page.
+        const returnArea = document.activeElement?.dataset?.returnArea;
+        if (controller.cancelSelection()) {
+          e.preventDefault();
+          if (returnArea) focusArea(Number(returnArea), 'cancel');
+        }
         break;
+      }
     }
   }
 
@@ -401,14 +401,17 @@ export function createKeyboardController(store, controller, renderer) {
       return;
     }
 
-    const focusCenter = getCellCenter(area.centerCell, cellPos);
+    // Navigate from the visible pieces. The renderer moves the stack of
+    // an irregular land away from its edges while fitting the board.
+    const centers = renderer.hexGrid.centers;
+    const focusCenter = centers?.[fromId] ?? getCellCenter(area.centerCell, cellPos);
     let bestNeighbor = null;
     let bestScore = Infinity;
 
     for (const nId of area.neighborAreaIds) {
       const neighbor = gameState.areas[nId];
       if (!neighbor) continue;
-      const neighborCenter = getCellCenter(neighbor.centerCell, cellPos);
+      const neighborCenter = centers?.[nId] ?? getCellCenter(neighbor.centerCell, cellPos);
       const angle = Math.atan2(neighborCenter.y - focusCenter.y, neighborCenter.x - focusCenter.x);
       const diff = angleDiff(angle, targetAngle);
       if (diff < bestScore) {
@@ -429,7 +432,7 @@ export function createKeyboardController(store, controller, renderer) {
    * scrolling them into view would jump the page away from the board.
    *
    * @param {number} areaId - The territory to focus
-   * @param {'arrow-enter'|'arrow-step'|'pointer'} cause - What asked for the
+   * @param {'arrow-enter'|'arrow-step'|'pointer'|'cancel'} cause - What asked for the
    *   move, so a failure is reported (once) per cause rather than once per page.
    *   Required, and unchecked at runtime: a call site that forgets it warns
    *   "(undefined)" and shares that one budget with every other forgetful site.

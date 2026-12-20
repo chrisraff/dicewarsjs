@@ -1,14 +1,8 @@
 /**
  * Arena Accumulator
  *
- * The shared accumulate-and-report loop behind an arena ranking run: per-bot stat
- * accumulation, ELO updates, final stat build, and the {@link reportBotErrors}
- * broken-bot flag pass. Both the headless {@link module:arena/arenaRunner} and the
- * in-browser `ArenaScreen` run their own match loops (one drives games synchronously,
- * the other one-per-macrotask so Preact can paint), but the per-match bookkeeping is
- * identical — so it lives here as one tested unit rather than copy-pasted into each.
- * A drift between the two forks is exactly how a broken bot could show a meaningless
- * rating in the UI with no test catching it (#53, #92 item 3).
+ * Accumulate per-bot match statistics and ELO, then flag unreliable results.
+ * The CLI and browser competition worker both use this through runArena.
  *
  * @module arena/arenaAccumulator
  */

@@ -12,14 +12,14 @@
  *
  * The exported symbol in `ppoPolicyWeights.js` is named `BC_POLICY` because both
  * the BC and PPO weights are emitted by the same exporter (`export_weights.py`);
- * we alias it to `PPO_POLICY` here so the source reads honestly. `makeBC`'s
+ * we alias it to `PPO_POLICY` here so the source reads honestly. `makePolicyBot`'s
  * encoder-version guard validates these weights at import time and throws if they
  * skew from the live encoder (mis-columned tensors → silently corrupt moves).
  *
  * @module ai/ai_ppo
  */
 
-import { makeBC } from './ai_bc.js';
+import { makePolicyBot } from './makePolicyBot.js';
 import { BC_POLICY as PPO_POLICY } from './ppoPolicyWeights.js';
 
 /**
@@ -27,6 +27,6 @@ import { BC_POLICY as PPO_POLICY } from './ppoPolicyWeights.js';
  * @param {import('../arena/types.js').BotState} botState
  * @returns {{ from: number, to: number } | null} An attack, or null to end the turn.
  */
-export const ai_ppo = makeBC({ policy: PPO_POLICY });
+export const ai_ppo = makePolicyBot({ policy: PPO_POLICY });
 
 export default ai_ppo;

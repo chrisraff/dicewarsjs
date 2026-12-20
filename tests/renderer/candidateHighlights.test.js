@@ -9,8 +9,8 @@
  * real-board `makeRenderer`, and because half the invariants below are already
  * about how the hint layer and the focus ring stay out of each other's way.
  *
- * A fourth overlay that outlines every territory the human can act on right
- * now. It has to paint a *set* into one Graphics (the selection overlays only
+ * The hint layer outlines every territory the human can act on right now.
+ * It has to paint a *set* into one Graphics (the selection overlays only
  * ever hold one territory), stay beneath the from/to selection and the keyboard
  * focus ring so those keep the eye, and go down with the selection at every
  * mid-game clear — `clearSelectionHighlights()`, which leaves the focus ring
@@ -42,25 +42,20 @@ vi.mock('pixi.js', () => {
       return child;
     }
 
-    removeChild(child) {
-      const i = this.children.indexOf(child);
-      if (i >= 0) this.children.splice(i, 1);
-      return child;
-    }
-
-    setChildIndex(child, index) {
-      this.removeChild(child);
-      this.children.splice(index, 0, child);
+    removeChildren() {
+      return this.children.splice(0);
     }
   }
 
   class MockGraphics {
     constructor() {
+      this.context = { batchMode: 'auto' };
       this.visible = true;
       this.alpha = 1;
       /** Every shape appended since the last clear(): { fill, stroke } */
       this.shapes = [];
       this.clears = 0;
+      this.scale = { set: vi.fn() };
       this._pending = null;
     }
 
@@ -71,10 +66,27 @@ vi.mock('pixi.js', () => {
       return this;
     }
 
-    poly() {
-      this._pending = {};
+    poly(points) {
+      this._pending = { points };
       this.shapes.push(this._pending);
       return this;
+    }
+
+    moveTo(x, y) {
+      if (!this._pending || this._pending.stroke) this.poly();
+      (this._pending.segments ??= []).push([x, y]);
+      return this;
+    }
+    lineTo(x, y) {
+      this._pending.segments.at(-1).push(x, y);
+      return this;
+    }
+    quadraticCurveTo(...points) {
+      this._pending.curve = points;
+      return this;
+    }
+    circle() {
+      return this.poly();
     }
 
     fill(style) {
@@ -90,7 +102,14 @@ vi.mock('pixi.js', () => {
     destroy() {}
   }
 
-  return { Container: MockContainer, Graphics: MockGraphics };
+  return {
+    Container: MockContainer,
+    Graphics: MockGraphics,
+    FillGradient: class {
+      destroy() {}
+    },
+    Texture: { from: () => ({ destroy() {} }) },
+  };
 });
 
 const { HexGridRenderer } = await import('../../src/renderer/HexGridRenderer.js');
@@ -108,7 +127,7 @@ function makeRenderer() {
   // Territories that actually exist on this board (drawMap traced a border).
   const drawn = [];
   for (let a = 1; a < state.areas.length && drawn.length < 3; a++) {
-    if (renderer._borders[a]) drawn.push(a);
+    if (renderer._geometry[a]?.outline.length) drawn.push(a);
   }
   return { renderer, state, drawn };
 }
@@ -134,7 +153,7 @@ describe('setCandidateHighlights', () => {
 
     expect(rim.stroke.color).toBe(THEMES.dark.candidateHalo);
     expect(rim.stroke.width).toBeGreaterThan(core.stroke.width);
-    expect(rim.fill.alpha).toBe(0); // the rim contributes an outline only
+    expect(core.segments.length).toBeGreaterThan(1); // Only the inner stroke is dashed.
     expect(core.stroke.color).toBe(THEMES.dark.candidateTarget);
   });
 
@@ -143,17 +162,17 @@ describe('setCandidateHighlights', () => {
     const layer = renderer._highlightCandidates;
 
     renderer.setCandidateHighlights([drawn[0]], 'attacker');
-    const attacker = layer.shapes[1]; // [rim, core]
+    const [attackerWash, attacker] = layer.shapes;
 
     renderer.setCandidateHighlights([drawn[0]], 'target');
-    const target = layer.shapes[1];
+    const [targetWash, target] = layer.shapes;
 
     // Hue, stroke weight and fill density all differ, so the two never rely on
     // color alone to be told apart. (Layer alpha differs too, but that's a
     // tuning constant, not part of the contract.)
     expect(attacker.stroke.color).not.toBe(target.stroke.color);
     expect(target.stroke.width).toBeGreaterThan(attacker.stroke.width);
-    expect(target.fill.alpha).toBeGreaterThan(attacker.fill.alpha);
+    expect(targetWash.fill.alpha).toBeGreaterThan(attackerWash.fill.alpha);
   });
 
   it('defaults to the attacker treatment', () => {
@@ -275,7 +294,7 @@ describe('clearing the candidate layer', () => {
     // Untouched: still visible AND still holding its drawn outline, so a hidden
     // -but-cleared layer can't pass for a surviving ring.
     expect(renderer._highlightFocus.visible).toBe(true);
-    expect(renderer._highlightFocus.shapes).toHaveLength(1);
+    expect(renderer._highlightFocus.shapes).toHaveLength(2);
   });
 
   it('drops candidates when the map is redrawn (their geometry is stale)', () => {
@@ -295,14 +314,6 @@ describe('clearing the candidate layer', () => {
   });
 });
 
-/*
- * The invariant is about the HINT layer, not about which overlay is topmost.
- * drawMap re-pins `from` and `to` above everything added since (the focus ring
- * included), and GameRenderer parents the dice into this same container — so
- * the real bottom-to-top order after drawMap is
- *   territories → board hints → keyboard focus → dice → to → from
- * and the only thing the hint layer promises is to be at the bottom of it.
- */
 describe('stacking order', () => {
   it('keeps the hint layer beneath every other overlay so the choice stays dominant', () => {
     const { renderer, drawn } = makeRenderer();
@@ -315,7 +326,7 @@ describe('stacking order', () => {
     expect(candidateIndex).toBeLessThan(children.indexOf(renderer._highlightTo));
     expect(candidateIndex).toBeLessThan(children.indexOf(renderer._highlightFocus));
     // ...and above the territories themselves.
-    expect(candidateIndex).toBeGreaterThan(children.indexOf(renderer._territoryGfx[drawn[0]]));
+    expect(candidateIndex).toBeGreaterThan(children.indexOf(renderer._land));
   });
 
   it('draws the keyboard focus ring over the hints, so the focused territory still stands out', () => {
@@ -324,11 +335,6 @@ describe('stacking order', () => {
     renderer.setFocusHighlight(drawn[0]);
 
     const { children } = renderer.container;
-    /*
-     * The attacker hint is a 2px white rim; focus is a 3px white stroke over a
-     * darkened fill. Focus reads as "you are here" because it paints above the
-     * hint layer — not because it is topmost overall (from/to are).
-     */
     expect(children.indexOf(renderer._highlightFocus)).toBeGreaterThan(
       children.indexOf(renderer._highlightCandidates)
     );
@@ -379,7 +385,7 @@ describe('keyboard focus independence', () => {
 
     expect(renderer._highlightCandidates.visible).toBe(false);
     expect(renderer._highlightFocus.visible).toBe(true);
-    expect(renderer._highlightFocus.shapes).toHaveLength(1);
+    expect(renderer._highlightFocus.shapes).toHaveLength(2);
   });
 });
 
@@ -480,7 +486,7 @@ describe('missing borders on the single-territory overlays', () => {
     renderer.setFocusHighlight(drawn[0]);
 
     expect(renderer._highlightFocus.visible).toBe(true);
-    expect(renderer._highlightFocus.shapes).toHaveLength(1);
+    expect(renderer._highlightFocus.shapes).toHaveLength(2);
     expect(warn).toHaveBeenCalledTimes(1);
   });
 
@@ -519,25 +525,24 @@ describe('missing borders on the single-territory overlays', () => {
     renderer.setFocusHighlight(9999);
 
     // A new board is a new chance to be wired against the wrong game, and the
-    // flags are reset where `_borders` is rebuilt so the report isn't spent on
+    // flags are reset where `_geometry` is rebuilt so the report isn't spent on
     // the previous map.
     expect(warn).toHaveBeenCalledTimes(2);
   });
 
   it('counts a border that traced to nothing as missing', () => {
     const { renderer, drawn } = makeRenderer();
-    // traceBorder returns [] when it finds no perimeter — truthy, so a bare
-    // `!border` check would let it through to a layer flagged visible over no
-    // geometry (appendTerritoryPath draws nothing under two segments), with no
-    // warning to say so. setCandidateHighlights guards the same case.
-    renderer._borders[drawn[0]] = [];
+    // A trace without a perimeter leaves an empty outline in the geometry cache.
+    renderer._geometry[drawn[0]].outline = [];
 
     renderer.setFocusHighlight(drawn[0]);
     renderer.setHighlight('from', drawn[0]);
+    renderer.setCandidateHighlights([drawn[0]]);
 
-    expect(warn).toHaveBeenCalledTimes(2);
+    expect(warn).toHaveBeenCalledTimes(3);
     expect(renderer._highlightFocus.visible).toBe(false);
     expect(renderer._highlightFrom.visible).toBe(false);
+    expect(renderer._highlightCandidates.visible).toBe(false);
   });
 
   it('takes the previous ring down on a miss rather than leaving it on the last territory', () => {
@@ -581,7 +586,7 @@ describe('the focus ring across a change of ownership', () => {
     renderer.redrawTerritory(focused, next);
 
     expect(renderer._highlightFocus.visible).toBe(true);
-    expect(renderer._highlightFocus.shapes).toHaveLength(1);
+    expect(renderer._highlightFocus.shapes).toHaveLength(2);
   });
 
   it('survives the updateFromState sweep that follows an AI attack', () => {
@@ -593,6 +598,174 @@ describe('the focus ring across a change of ownership', () => {
     renderer.updateFromState(state, next);
 
     expect(renderer._highlightFocus.visible).toBe(true);
-    expect(renderer._highlightFocus.shapes).toHaveLength(1);
+    expect(renderer._highlightFocus.shapes).toHaveLength(2);
+  });
+});
+describe('attack routes and group inspection', () => {
+  function battle([from, to, joined]) {
+    return {
+      from,
+      to,
+      links: [[from, joined]],
+      newLinks: [[to, joined]],
+      attackerDice: 4,
+      defenderDice: 3,
+    };
+  }
+
+  it('repaints solid links, dashed bridges and the arrow independently of board hints', () => {
+    const { renderer, drawn } = makeRenderer();
+    const preview = battle(drawn);
+    renderer.setAttackPreview(preview, null, true);
+    const routes = renderer._routes;
+    const first = routes.shapes;
+    expect(first.some(s => s.segments?.length > 1)).toBe(true);
+    expect(first.some(s => s.segments?.length === 1 && !s.curve)).toBe(true);
+    expect(first.filter(s => s.curve)).toHaveLength(2);
+    renderer.clearCandidateHighlights();
+    expect(routes.shapes).toBe(first);
+    renderer.setAttackPreview(preview, null, false);
+    expect(routes.shapes.some(s => s.segments?.length > 1)).toBe(false);
+    expect(routes.shapes.filter(s => s.curve)).toHaveLength(2);
+    renderer.setScale(0.5, 0.8);
+    expect(routes.scale.set).toHaveBeenLastCalledWith(2, 1.25);
+    renderer.setAttackPreview(null, null, true);
+    expect(routes.shapes).toEqual([]);
+  });
+
+  it('bends around close stacks on the side with room, clear of the coast and other pieces', () => {
+    const { renderer, drawn } = makeRenderer();
+    const preview = { ...battle(drawn), attackerDice: 8, defenderDice: 8 };
+    const [from, to, neighbor] = drawn;
+    renderer.bounds = { left: 0, top: 0, width: 300, height: 300 };
+    renderer.centers = [];
+    renderer.centers[from] = { x: 100, y: 100 };
+    renderer.centers[to] = { x: 140, y: 100 };
+    renderer.centers[neighbor] = { x: 120, y: 60 };
+    renderer.setAttackPreview(preview, null, false);
+    const arc = () => renderer._routes.shapes.find(s => s.curve);
+    expect(arc().curve[1]).toBeGreaterThan(130);
+    expect(arc().segments[0][1]).toBeGreaterThan(125);
+    renderer.bounds.height = 121;
+    renderer.centers[neighbor].y = 145;
+    renderer.setAttackPreview(preview, null, false);
+    expect(arc().curve[1]).toBeLessThan(70);
+    expect(arc().segments[0][1]).toBeLessThan(75);
+  });
+
+  it('anchors navigation on the land and moves links up as the towers grow', () => {
+    const { renderer, drawn } = makeRenderer();
+    const [from, to] = drawn;
+    const bases = renderer.centers.slice();
+    const group = { ids: [from, to], links: [[from, to]] };
+    renderer.setAttackPreview(null, group, true);
+    for (const height of [24, 68]) {
+      const sizes = [];
+      for (const id of group.ids) {
+        const base = { x: bases[id].x + 8, y: bases[id].y + 10 };
+        const center = { x: base.x, y: base.y - height / 2 };
+        sizes[id] = { width: 22, height, base, center };
+      }
+      renderer.setScale(1, 1, sizes);
+      expect(renderer._routes.shapes[0].segments[0]).toEqual([
+        sizes[from].center.x,
+        sizes[from].center.y,
+        sizes[to].center.x,
+        sizes[to].center.y,
+      ]);
+      for (const id of group.ids) {
+        expect(renderer.centers[id]).toEqual(sizes[id].base);
+        expect(renderer._geometry[id].center).toEqual(bases[id]);
+      }
+    }
+  });
+
+  it('routes the same pending attack around the new pieces after a style change', () => {
+    const { renderer, drawn } = makeRenderer();
+    const preview = battle(drawn);
+    const [from, to] = drawn;
+    renderer.centers = [];
+    renderer.bounds = { left: 0, top: 0, width: 300, height: 300 };
+    renderer.centers[from] = { x: 100, y: 140 };
+    renderer.centers[to] = { x: 161, y: 140 };
+    const sizes = (width, height) => {
+      const result = [];
+      result[from] = result[to] = { width, height };
+      return result;
+    };
+    renderer.setScale(1, 1, sizes(25, 25));
+    renderer.setAttackPreview(preview, null, false);
+    const head = () => renderer._routes.shapes.at(-1).points;
+    expect(Math.abs(head()[1] - 140)).toBeLessThan(5);
+    renderer.setScale(1, 1, sizes(42, 73));
+    // Both columns reach 36.5px above and below the line of attack.
+    expect(Math.abs(head()[1] - 140)).toBeGreaterThan(36.5);
+    expect(renderer._preview).toBe(preview);
+  });
+
+  it('keeps the arrowhead out of a third stack at the edge of the map', () => {
+    const { renderer, drawn } = makeRenderer();
+    const [from, to, neighbor] = drawn;
+    renderer.centers = [];
+    renderer.bounds = { left: 0, top: 0, width: 600, height: 345 };
+    const sizes = [];
+    for (const [id, x, y, width, height] of [
+      [from, 405, 20, 34, 55],
+      [to, 243, 20, 23, 55],
+      [neighbor, 270, 48, 24, 41],
+    ]) {
+      renderer.centers[id] = { x, y };
+      sizes[id] = { width, height };
+    }
+    renderer.setScale(1, 1, sizes);
+    renderer.setAttackPreview(battle(drawn), null, false);
+    const head = renderer._routes.shapes.at(-1).points;
+    for (let i = 0; i < head.length; i += 2) {
+      expect(head[i + 1]).toBeGreaterThan(0);
+      expect(head[i] > 282 || head[i + 1] < 27.5).toBe(true);
+    }
+  });
+
+  it('focuses only one connected group, even when preview links were switched off', () => {
+    const { renderer, drawn } = makeRenderer();
+    const [a, b, c] = drawn;
+    const preview = battle(drawn);
+    const group = { ids: [a, c], links: [[a, c]] };
+    renderer.setAttackPreview(preview, group, false);
+    expect(renderer._territoryGfx[a].alpha).toBe(1);
+    expect(renderer._territoryGfx[b].alpha).toBeLessThan(1);
+    expect(renderer._territoryGfx[c].alpha).toBe(1);
+    expect(renderer._routes.shapes.length).toBeGreaterThan(0);
+    expect(renderer._routes.shapes.some(s => s.curve)).toBe(false);
+    renderer.setAttackPreview(preview, null, false);
+    expect(renderer._territoryGfx[b].alpha).toBe(1);
+    expect(renderer._routes.shapes.some(s => s.curve)).toBe(true);
+  });
+
+  it('keeps the arrow above both selection outlines and repaints them together on theme changes', () => {
+    const {
+      renderer,
+      drawn: [a, b],
+    } = makeRenderer();
+    const children = renderer.container.children;
+    renderer.setHighlight('from', a);
+    renderer.setHighlight('to', b);
+    renderer.setTheme(THEMES.light);
+    expect(renderer._highlightFrom.shapes.at(-1).stroke.color).toBe(THEMES.light.highlightFrom);
+    expect(renderer._highlightTo.shapes.at(-1).stroke.color).toBe(THEMES.light.highlightColor);
+    for (const ring of [renderer._highlightFrom, renderer._highlightTo]) {
+      expect(children.indexOf(renderer._routes)).toBeGreaterThan(children.indexOf(ring));
+    }
+  });
+
+  it('allows every drawn piece center to select the matching territory and treats the outside as water', () => {
+    const { renderer } = makeRenderer();
+    for (const [id, center] of renderer.centers.entries()) {
+      if (center) expect(renderer.hitTest(center.x, center.y)).toBe(id);
+    }
+    expect(renderer.hitTest(-1, 0)).toBe(0);
+    expect(renderer.hitTest(2, 0)).toBe(0);
+    expect(renderer.hitTest(13, -8)).toBe(0);
+    expect(renderer.hitTest(560, 120)).toBe(0);
   });
 });

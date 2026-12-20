@@ -62,6 +62,9 @@ import { reportBotErrors } from './botErrorReport.js';
  * @param {number} [config.playersPerGame]      - Players per game (default: all bots)
  * @param {number} [config.baseSeed=1]
  * @param {number} [config.maxTurns=500]
+ * @param {boolean} [config.retainMatches=true] - Set false to leave each round empty after
+ *   handing results to onMatchComplete, so match histories can be released.
+ * @param {Function} [config.onMatchFailed] - (roundIndex, matchIndex, error)
  * @param {Function} [config.onMatchComplete] - (roundIndex, matchIndex, result)
  * @returns {TournamentResult}
  * @throws {Error} If `config.handicap` is set — tournament standings are always unhandicapped.
@@ -74,6 +77,8 @@ export function runRoundRobin(config) {
     baseSeed = 1,
     maxTurns = 500,
     onMatchComplete,
+    onMatchFailed,
+    retainMatches = true,
   } = config;
 
   assertNoHandicap(config, 'runRoundRobin');
@@ -129,6 +134,7 @@ export function runRoundRobin(config) {
           err.message
         );
         failedGames++;
+        onMatchFailed?.(roundIdx, gameIdx, err);
         continue;
       }
 
@@ -136,11 +142,13 @@ export function runRoundRobin(config) {
 
       updateMatchStats(stats, ratings, result);
 
-      roundMatches.push({
-        botNames: matchBots.map(b => b.name),
-        playerIndices: pairing,
-        result,
-      });
+      if (retainMatches) {
+        roundMatches.push({
+          botNames: matchBots.map(b => b.name),
+          playerIndices: pairing,
+          result,
+        });
+      }
 
       if (onMatchComplete) {
         onMatchComplete(roundIdx, gameIdx, result);
@@ -201,12 +209,23 @@ export function runRoundRobin(config) {
  * @param {number} [config.gamesPerRound=3]  - Games per matchup (best-of)
  * @param {number} [config.baseSeed=1]
  * @param {number} [config.maxTurns=500]
+ * @param {boolean} [config.retainMatches=true] - Set false to leave each round empty after
+ *   handing results to onMatchComplete, so match histories can be released.
+ * @param {Function} [config.onMatchFailed] - (roundIndex, matchIndex, error)
  * @param {Function} [config.onMatchComplete]
  * @returns {TournamentResult}
  * @throws {Error} If `config.handicap` is set — tournament standings are always unhandicapped.
  */
 export function runSingleElimination(config) {
-  const { bots, gamesPerRound = 3, baseSeed = 1, maxTurns = 500, onMatchComplete } = config;
+  const {
+    bots,
+    gamesPerRound = 3,
+    baseSeed = 1,
+    maxTurns = 500,
+    onMatchComplete,
+    onMatchFailed,
+    retainMatches = true,
+  } = config;
 
   assertNoHandicap(config, 'runSingleElimination');
 
@@ -284,6 +303,7 @@ export function runSingleElimination(config) {
             err.message
           );
           failedGames++;
+          onMatchFailed?.(rounds.length, g, err);
           continue;
         }
 
@@ -294,11 +314,13 @@ export function runSingleElimination(config) {
         if (result.winner === 0) winsA++;
         else if (result.winner === 1) winsB++;
 
-        roundMatches.push({
-          botNames: [botA.name, botB.name],
-          playerIndices: [bots.indexOf(botA), bots.indexOf(botB)],
-          result,
-        });
+        if (retainMatches) {
+          roundMatches.push({
+            botNames: [botA.name, botB.name],
+            playerIndices: [bots.indexOf(botA), bots.indexOf(botB)],
+            result,
+          });
+        }
 
         if (onMatchComplete) {
           onMatchComplete(rounds.length, g, result);

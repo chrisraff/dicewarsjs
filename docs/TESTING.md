@@ -172,71 +172,111 @@ describe('resolveMapSize', () => {
 ## Manual checks
 
 Contrast is pinned by unit tests, but the light theme is not the one anyone
-develops in, so walk it once before shipping a UI change (#220). Open the
-settings die, set **Theme: light**, and go through the whole loop:
+develops in, so walk it once before shipping a UI change (#220). Open Settings,
+select the light theme and go through the whole loop.
 
-1. **Title** — the wordmark, START, the difficulty row and the footer links,
-   all read against the attract board drifting behind them.
-2. **Setup** — open Custom: each seat swatch keeps a visible hairline, and the
-   bot dropdowns and luck rungs read on the panel.
-3. **Map preview** — the setup eyebrow and the PLAY / NEW MAP / ← BACK row. The
-   bot-load notice above them appears only when a chosen bot fails to load; to
-   see it, go offline in DevTools once the title screen is up, pick a persona or
-   a community bot under Custom, and press START — its lazy chunk fails and the
-   seat falls back to the default bot with the notice.
-4. **An AI turn** — the "… is thinking …" line: the seat swatch, the name in the
-   text color, and the halo behind them, over the brightest territory you can
-   find under it.
-5. **Your turn** — the instruction line ("Click your territory to attack from"),
-   END TURN, and on the HUD bar the ring around the current chip plus every
-   seat swatch.
-6. **Game over** — the heading, the subtitle, and the button row: HOME and HOW
-   TO PLAY always, HISTORY when the game left a replay, and SPECTATE when you
-   were the one eliminated — the usual way a tester gets here. Fastest route: 2
-   players on a Small map with Speed 4x.
+1. **Title.** Check the illustrated dice, selected choices, Preview map,
+   Daily Conquest and footer links. Select each map size and check that
+   neighboring hexagons share a full edge. Visit a bot screen, check its live
+   board and return through Battle. Focus should return to Preview map.
+2. **Setup.** Open Custom. Each seat badge should have a visible edge.
+   Change a bot and your luck, then close with Escape. Reopen and confirm
+   the changes were discarded. Try again with Apply and check that Back
+   from map preview restores the choices.
+3. **Map preview.** Check the summary, starting color, territory count and turn order.
+   Choose New map and verify the starting position describes the new board.
+   AI vs AI should identify the opening color and offer Watch.
+   To check the fallback notice, go offline in DevTools after the home
+   screen loads, choose a previously unused persona or community bot under
+   Custom, apply and choose Preview map. The bot should fall back to the
+   default and the preview should tell you which seat changed.
+4. **An AI turn** should mark the current seat, name the bot and show each
+   attack in the dock below the board. The map changes when the dice settle.
+5. **Your turn** should highlight playable stacks. Select a source and compare
+   targets. Check both counts, odds, the attack arrow, solid and dashed links,
+   and projected reinforcements. Inspect Largest group, dismiss it and check
+   that the same preview returns. Reselect that target to roll once. Try
+   holding Enter on a new target to check it only previews. Turn off
+   **Reselect target to roll** in Settings and verify that selecting the
+   target again leaves the preview open. Clear with Escape or water, then
+   attack using Tab to reach Roll dice. Verify E ends the turn.
+6. **Results.** Play two players on a Small map at 4× speed. Check the
+   final heading, player badge and campaign report. After a win, check that
+   Home and History sit together above a smaller Try again, with no How to
+   play. After a loss, Home and Try again should sit above History and How
+   to play. Try again should restore the starting board. In a match with
+   three or more players, open History after elimination, go back and choose
+   Spectate to watch the remaining bots. Daily Conquest should offer Practice
+   again and keep the scored result intact.
+7. **Bot screens.** Start an Arena run, stop it and change the roster. Run
+   again and open Settings while waiting. The result should leave focus in
+   Settings. Try both tournament formats, including an odd number of bots
+   for elimination. Check that Change setup remembers your choices and
+   switching tabs stops a long run.
 
 Then repeat the walk with **Color-blind: on**. It swaps the player and dice
-palettes, so every swatch, chip and thinking line changes color while the
+palettes, so every seat badge, stack icon and odds meter changes color while the
 chrome around them does not.
 
 ### Phone viewports (#222)
 
-The dense surfaces overflow on a phone, and `html, body { overflow: hidden }`
-means nothing that overflows can be scrolled back into view. jsdom does no
-layout and evaluates no media query, so the stylesheets are unit-pinned but the
-measurements are not — walk them in the DevTools device toolbar at **360, 390
-and 414px** wide, in that order (360 is the tightest phone still worth
-supporting). Set up a game with **8 players**, then START → PLAY:
+See the [Tabletop walkthrough](playtest/tabletop.md) for reference screenshots.
 
-1. **HUD** — every chip visible: eight swatches with their territory counts, the
-   bar on two rows with QUIT and RULES above the chips, and the ring on the
-   current chip not clipped at either end. On a crowded board the chips row
-   scrolls horizontally rather than cutting the last seats off, with no
-   scrollbar taking height off the bar; at rest it stays centered. END TURN and
-   the instruction line sit clear of the bar, not on it, and the board's bottom
-   edge is above the bar rather than behind it — the HUD measures itself and
-   publishes `--dw-hud-bar-height` for the renderer, so check it again after
-   rotating the device and at a larger browser default font size.
-2. **Leaderboard** — the same table appears on three screens: the Leaderboard
-   hub screen (the one reachable without running anything) and the Arena and
-   Tournament results. On each, it is never wider than the panel around it (it
-   scrolls inside the panel if it must, and the panel border stays unbroken),
-   and the **Avg Place** and **Atk%** columns are gone under 560px.
-3. **Touch targets** — turn on touch emulation (the device toolbar does this).
-   Option rows, footer links, the settings options and the HUD's QUIT / RULES
-   each want a hit area at least 40px tall — check by tapping just above and
-   below the glyphs, not by eye. Then turn touch emulation **off** (device type
-   → Desktop) and confirm the same controls look exactly as they did — the
-   rules key on the pointer, not the viewport width.
-4. **Every screen** — `document.documentElement.scrollWidth === innerWidth` in
-   the console. Title, setup, map preview, playing, game over, and each of the
-   three hub screens. The replay viewer is the known exception — its control row
-   pins a 220px slider beside a 100px counter and the transport buttons, which
-   overflows every phone width — and stays one until #222 item 3 lands.
+jsdom does no layout. Check the rendered screens at **360, 390 and 414px**
+wide, with the toolbar visible and hidden. Also try short landscape windows
+and tablet widths. Check that the setup choices, Preview map, Daily Conquest
+and footer links all fit. Select **8 players** and open Custom in portrait
+and landscape. Scroll to the last bot and verify Apply stays in reach. Check
+the daily details, How to play and Settings with the browser toolbar open.
+Return to setup and choose **Preview map**.
+
+On **map preview**, verify that Back, Play and New map are visible and tappable
+without scrolling. Test with the browser toolbar open and closed, including a
+page taller than the visible area (for example, 956 CSS pixels with 837 visible).
+The board should move with the setup summary and stay above it. Try New map,
+rotate the phone, then choose Play. At normal zoom, check that the board
+fills the available width without forcing the page wider than the phone.
+Repeat on Daily Conquest, which omits New map.
+
+1. **HUD.** Check that all eight badges and land counts fit, and that opening
+   the turn order shows every player's stats. The board should stay in the
+   same position when selecting, previewing, inspecting and rolling. Rotate
+   the device and check the controls again. Select the logo while previewing
+   an attack. Keep playing should return to the same position. Repeat with
+   Daily Conquest in landscape. With a target previewed, begin a
+   pinch on the target and pan. The preview should stay open. Tap the enlarged
+   target once to roll, then zoom out. Test a rapid double tap on both
+   Clear and Roll dice with reduced motion on and 4× speed. Neither should
+   trigger End turn. Check the keyboard path through Settings and the rules
+   card back to the board.
+2. **Leaderboard.** Check the published table and both competition results.
+   Sort by a column and confirm that ranks and badges stay with their bots.
+   Under 560px of table space, Avg place and Atk% disappear. If the active
+   sort column is hidden, use Reset. In Notable matches, expand an entry,
+   choose Watch, then go back. The same entry should be open and focused.
+3. **Replays.** Try step forward, play, pause, speed, the position slider,
+   Restart and the player list. Jump to the end and step backward. Check
+   a ten-player match. Open a copied link in a new tab and return home.
+   A truncated link should show an error and leave setup usable.
+4. **Touch and Settings.** Check the edges of each hit area and the last
+   preference in the scrollable panel. Include home at 668×468 and a game
+   at 460×254. Labels should stay inside the left edge. Escape should focus
+   the Settings button. Repeat with mouse and keyboard.
+   With an attack pending, try each Dice style. Auto should show angled
+   counts across the board on phones and when a crowded map would need
+   dice under 14 CSS pixels wide. Manual choices should survive rotation
+   and reload. Check the odds and both counts as you switch. In Stacks,
+   dice should share one size and stay planted through reinforcements,
+   especially when a fifth die starts the second column. Select either
+   column, including the top of the taller stack, then repeat with the
+   color-blind palette.
+5. **Every screen.** Verify `document.documentElement.scrollWidth === innerWidth`.
+   Check for controls overlapping the browser toolbar, including the replay
+   deck and the daily result form with the keyboard open.
 
 ## Continuous integration
 
 Tests run in CI on every pull request as part of the single `build-and-test` job,
-which runs format checking, linting, the build, `test:coverage`, and
-`test:benchmark`. A PR must be green to merge. See
+which runs format checking, linting, the build, `test:coverage`,
+`test:benchmark` and the PPO environment smoke checks. A PR must be green to merge. See
 [`CI_CD.md`](./CI_CD.md) for the full pipeline.

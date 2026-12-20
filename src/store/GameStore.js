@@ -21,6 +21,12 @@ import { DEFAULT_LUCK } from '../utils/config.js';
  * @property {Screen} screen
  * @property {number | null} selectedFrom
  * @property {number | null} selectedTo
+ * @property {ReturnType<typeof import('../game/attackPreview.js').getAttackPreview>} attackPreview
+ *   A human's uncommitted attack. While this is set, the board stays in
+ *   selectTo so another enemy can be previewed without rolling.
+ * @property {ReturnType<typeof import('../game/attackPreview.js').getLargestGroup> | null} supplyGroup
+ *   Largest connected group under inspection. Temporarily hides any selection
+ *   without discarding it.
  * @property {Object | null} battleResult - The engine's BattleResult for the
  *   attack currently on screen — { attackerRoll, defenderRoll, success } —
  *   plus `attacker` and `defender`, the seat indices the controller reads off
@@ -28,7 +34,8 @@ import { DEFAULT_LUCK } from '../utils/config.js';
  *   the DEFENDER's cannot be recovered from the state published beside it: a
  *   won attack has already handed the target to the attacker there. The live
  *   region uses them to say whose attack it was and whose territory was under
- *   it. Null between attacks — every attack path nulls it once the animation is
+ *   it. The immutable `before` board lets the HUD and renderer reveal the
+ *   result together when the dice settle. Null between attacks — every attack path nulls it once the animation is
  *   done.
  * @property {AnimationPhase} animationPhase
  * @property {AwaitingInput} awaitingInput
@@ -41,8 +48,9 @@ import { DEFAULT_LUCK } from '../utils/config.js';
  *   nothing qualifies (no territory with 2+ dice next to an enemy, or a
  *   selected source with nothing reachable), while `null` means no hint applies
  *   at all — the `boardHints` preference is off, nobody is playing
- *   (`humanPlayerIndex === null`), it is an AI's turn, or an animation owns the
- *   board. Written only by GameController, the single owner of the mapping onto
+ *   (`humanPlayerIndex === null`), it is an AI's turn, the largest group is
+ *   under inspection or an animation owns the board. Written only by
+ *   GameController, the single owner of the mapping onto
  *   HexGridRenderer.setCandidateHighlights. Nothing in the UI reads it yet; it
  *   is published so an observer can (the text hints parked in #196 would be the
  *   first).
@@ -75,13 +83,13 @@ import { DEFAULT_LUCK } from '../utils/config.js';
  *   game while a player is reading). Like quitConfirmOpen the controller layer
  *   reads it — KeyboardController suspends board navigation and
  *   handleTerritoryClick ignores clicks — and QuitConfirm defers Escape to it.
- * @property {boolean} settingsOpen - True while the settings dropdown (the die
- *   at the top right) is open. SettingsPanel is its only writer: this is the
+ * @property {boolean} settingsOpen - True while the settings dropdown (opened by
+ *   the Settings button) is open. SettingsPanel is its only writer: this is the
  *   panel's own open state, kept here rather than in component state because
  *   KeyboardController reads it — the board's keys stand down while the
  *   dropdown is up, as behind the two flags above, so E cannot end the turn
- *   behind it (#211 item 8). Keys only: the dropdown has no scrim, and a
- *   pointerdown on the board both lands and closes it (the canvas handler runs
+ *   behind it (#211 item 8). The controller also blocks a roll behind it.
+ *   A pointerdown on the board both lands and closes it (the canvas handler runs
  *   before the panel's document-level click-outside), so handleTerritoryClick
  *   deliberately does not read this flag. No navigation seam resets it, unlike
  *   rulesOpen, because it cannot outlive the panel: the panel clears it on
@@ -89,8 +97,7 @@ import { DEFAULT_LUCK } from '../utils/config.js';
  *   render threw, and while the panel is alive its own Escape and click-outside
  *   always clear it. That guarantee matters more here than for the two flags
  *   above — a flag stuck true would be a lost game, not a lost shortcut, since
- *   enemy territories are reachable only by the arrows it suspends (BoardFocus
- *   tabs the human's own territories only).
+ *   confirmAttack refuses every roll while it is set.
  * @property {number} aiSpeed
  * @property {boolean} soundEnabled
  * @property {string | null} error
@@ -147,6 +154,8 @@ const DEFAULT_STATE = {
   screen: 'title',
   selectedFrom: null,
   selectedTo: null,
+  attackPreview: null,
+  supplyGroup: null,
   battleResult: null,
   animationPhase: 'idle',
   awaitingInput: null,
@@ -179,6 +188,8 @@ const DEFAULT_STATE = {
     animationSpeed: 1,
     reducedMotion: 'system',
     boardHints: 'on',
+    showConnections: 'on',
+    rollOnReselect: 'on',
   },
   config: {
     playerCount: 7,
@@ -206,6 +217,11 @@ const DEFAULT_STATE = {
     luck: DEFAULT_LUCK,
   },
 };
+
+/** Keep the board, roster and keyboard labels in sync while the dice roll. */
+export function visibleBoard(state) {
+  return state.battleResult?.before ?? state.gameState;
+}
 
 /** The human seat's entry in `playerNames` (and in a game replay's `bots`). */
 export const HUMAN_PLAYER_NAME = 'You';

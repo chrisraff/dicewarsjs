@@ -2,7 +2,7 @@
  * Registry contract for the built-in bot list ([D-27], #164).
  *
  * The persona roster and the curated player-visible roster ship behind two
- * orthogonal per-entry flags in `builtInBots.js`. Players see exactly seven
+ * orthogonal per-entry flags in `competitiveRoster.js`. Players see exactly seven
  * strength-ordered bots; the `hidden` flag covers both internal dev-harness nets
  * (`BC`/`PPO`) and trimmed heuristics (`Example`, `Defensive`, `Expectimax`)
  * from issue #164. That contract lives entirely in data (the `hidden`/`persona`
@@ -13,10 +13,28 @@
  * These assertions pin the exact split and order so regression turns a test red.
  */
 import { BUILT_IN_BOTS, PLAYER_VISIBLE_BOTS } from '../../src/arena/builtInBots.js';
+import { COMPETITIVE_ROSTER } from '../../src/arena/competitiveRoster.js';
 
 const byName = name => BUILT_IN_BOTS.find(b => b.name === name);
 
 describe('BUILT_IN_BOTS flags', () => {
+  it('keeps the CLI and evaluation order independent of the picker', () => {
+    expect(BUILT_IN_BOTS.map(bot => bot.id)).toEqual([
+      'ai_example',
+      'ai_default',
+      'ai_defensive',
+      'ai_adaptive',
+      'ai_strategist',
+      'ai_lookahead',
+      'ai_expectimax',
+      'ai_bc',
+      'ai_ppo',
+      'ai_conqueror',
+      'ai_blitz',
+      'ai_survivor',
+    ]);
+  });
+
   it('hides the internal dev-harness nets (BC, PPO) and the trimmed heuristics (#164)', () => {
     const hidden = BUILT_IN_BOTS.filter(b => b.hidden)
       .map(b => b.name)
@@ -37,6 +55,17 @@ describe('BUILT_IN_BOTS flags', () => {
 });
 
 describe('PLAYER_VISIBLE_BOTS', () => {
+  it('matches the data-only roster available before the worker starts', () => {
+    expect(COMPETITIVE_ROSTER).toEqual(
+      PLAYER_VISIBLE_BOTS.map(bot => {
+        const metadata = { ...bot };
+        delete metadata.fn;
+        return metadata;
+      })
+    );
+    expect(structuredClone(COMPETITIVE_ROSTER)).toEqual(COMPETITIVE_ROSTER);
+  });
+
   it('is the full roster minus the five hidden entries', () => {
     expect(PLAYER_VISIBLE_BOTS).toHaveLength(BUILT_IN_BOTS.length - 5);
   });

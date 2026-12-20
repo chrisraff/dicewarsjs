@@ -16,6 +16,7 @@
 
 import { h, render } from 'preact';
 import { act } from 'preact/test-utils';
+import { createGameController } from '../../src/controller/GameController.js';
 import { createKeyboardController } from '../../src/controller/KeyboardController.js';
 import { BoardFocus } from '../../src/ui/BoardFocus.jsx';
 import { createGameStore } from '../../src/store/GameStore.js';
@@ -255,6 +256,13 @@ describe('KeyboardController', () => {
    */
 
   describe('arrow key navigation', () => {
+    it('uses the centers of the displayed stacks to navigate irregular territories', () => {
+      mockRenderer.hexGrid.centers = [null, { x: 90, y: 50 }, { x: 90, y: 130 }, { x: 210, y: 50 }];
+      areaButton(1).focus();
+      fireKey('ArrowRight');
+      expect(document.activeElement).toBe(areaButton(3));
+    });
+
     it('enters the board at the first own territory when focus is nowhere', () => {
       expect(document.activeElement).toBe(document.body);
 
@@ -527,6 +535,54 @@ describe('KeyboardController', () => {
    */
 
   describe('Enter and Space', () => {
+    it('previews and switches targets via native activation, with Escape restoring the cursor', () => {
+      const game = createGameController(store, null, null);
+      mockController.handleTerritoryClick.mockImplementation(game.handleTerritoryClick);
+      mockController.cancelSelection.mockImplementation(game.cancelSelection);
+      const state = store.getState().gameState;
+      const areas = Object.values(state.areas).map(area => ({ ...area, size: area ? 1 : 0 }));
+      areas[3].owner = 1; // A second legal target, reachable from the first.
+      act(() => store.setState({ gameState: { ...state, areas } }));
+
+      // jsdom leaves native activation to the test.
+      const activate = key => {
+        expect(fireKey(key).defaultPrevented).toBe(false);
+        act(() => document.activeElement.click());
+      };
+      areaButton(1).focus();
+      activate('Enter');
+      fireKey('ArrowRight');
+      expect(document.activeElement).toBe(areaButton(2));
+      activate(' ');
+      expect(store.getState().attackPreview).toMatchObject({ from: 1, to: 2 });
+      // Switching to button-only confirmation also applies to the current preview.
+      act(() => store.setState({ preferences: { rollOnReselect: 'off' } }));
+      activate('Enter');
+      expect(store.getState().attackPreview).toMatchObject({ from: 1, to: 2 });
+      fireKey('ArrowDown');
+      expect(document.activeElement).toBe(areaButton(3));
+      activate('Enter');
+      expect(store.getState().attackPreview).toMatchObject({ from: 1, to: 3 });
+      expect(store.getState().gameState.history).toEqual([]);
+      expect(fireKey('Tab').defaultPrevented).toBe(false);
+      expect(areaButton(3).tabIndex).toBe(0);
+      expect(areaButton(4).tabIndex).toBe(-1);
+
+      act(() => game.toggleLargestGroup());
+      act(() => expect(fireKey('Escape').defaultPrevented).toBe(true));
+      expect(store.getState().attackPreview).toMatchObject({ from: 1, to: 3 });
+      act(() => expect(fireKey('Escape').defaultPrevented).toBe(true));
+      expect(store.getState()).toMatchObject({
+        selectedFrom: null,
+        selectedTo: null,
+        attackPreview: null,
+        focusedAreaId: 3,
+      });
+      expect(document.activeElement).toBe(areaButton(3));
+      expect(mockRenderer.hexGrid.focusUp).toBe(true);
+      expect(fireKey('Escape').defaultPrevented).toBe(false);
+    });
+
     it.each([
       ['Enter', 1],
       [' ', 3],
@@ -535,8 +591,7 @@ describe('KeyboardController', () => {
 
       const event = fireKey(key);
 
-      // Claiming it here would swallow the browser's activation and fire the
-      // attack twice over.
+      // Claiming it here would swallow the browser's native activation.
       expect(event.defaultPrevented).toBe(false);
       expect(mockController.handleTerritoryClick).not.toHaveBeenCalled();
 
