@@ -33,7 +33,7 @@ export const load_ai_expectimax = async () => (await import('./ai_expectimax.js'
  * whose consumers already call `fn(botState)` directly, so no wrapper is needed there.
  *
  * Each persona ships its own weights: Conqueror the encoding-v3 net ([D-31], the strongest
- * net head-to-head); Blitz and Survivor their v2 fine-tuned checkpoints. The internal
+ * net head-to-head); Blitz its v3 fine-tune; Survivor its v2 fine-tune. The internal
  * `ai_ppo`/`ai_bc` nets are NOT in this player-facing picker — they stay in
  * `builtInBots.js` (hidden) for the dev harness.
  */

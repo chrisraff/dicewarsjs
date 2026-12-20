@@ -1,6 +1,6 @@
 # Example Bots
 
-These bots demonstrate the DiceWarsJS Bot SDK at increasing levels of complexity. Each one can be copy-pasted directly into the **Arena > Custom Bot** input in the game UI.
+These bots demonstrate the DiceWarsJS Bot SDK at increasing levels of complexity. Each one is a bare function body you can check and benchmark from the command line.
 
 ## Bots
 
@@ -13,20 +13,22 @@ These bots demonstrate the DiceWarsJS Bot SDK at increasing levels of complexity
 
 ## How to Use
 
-### In the browser
+### Check and benchmark a bot
 
-1. Run `npm run dev` and open the game
-2. Go to the **Arena** screen
-3. Paste the contents of any bot file into the custom bot input
-4. Select opponents and run a match
+```bash
+npm run validate-bot -- bots/<file>.js          # syntax, compilation and runtime checks
+npm run validate-bot -- bots/<file>.js --test   # the same, plus a test match
+npm run benchmark-bot -- bots/<file>.js         # timing, win rate, ELO and placement over 50 games
+npm run benchmark-bot -- bots/<file>.js --games 200
+```
 
-### From the command line
+### Rank the built-in bots
 
 ```bash
 npm run arena
 ```
 
-This runs all built-in bots for 100 games and prints an ELO ranking table. To test a custom bot, paste its code into the Arena screen in the browser UI.
+This runs the player-visible built-in bots for 100 games and prints an ELO ranking table. The in-game **Arena** and **Tournament** screens show the same bots; to see your own bot ranked against them, submit it as described in [Submitting your bot](../docs/BOT_GUIDE.md#submitting-your-bot).
 
 ## Write Your Own
 

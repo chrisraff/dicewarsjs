@@ -39,9 +39,9 @@ Built-in bots in `src/ai/` use the legacy game-object interface: they attack by 
 
 Two registries hide bots independently, and the sets differ on purpose: `hidden` in `src/ai/aiConfig.js` keeps a bot out of the game-setup picker, and `hidden` in `src/arena/competitiveRoster.js` keeps it off the competitive surfaces (arena, tournament, leaderboard).
 
-- **Everywhere**: the self-play personas `ai_conqueror` (the strongest net the game ships), `ai_blitz` and `ai_survivor`, which make up the Hard lineup (`docs/ml-bot/PERSONAS.md`); `ai_lookahead` (the strongest hand-written bot), `ai_strategist`, `ai_adaptive`; `ai_default` (the original game's AI, and the default Standard lineup). Personas are tagged `persona`, which keeps them out of the `ppo:gate` reference field.
-- **Picker and attract mode only**: `ai_defensive`, `ai_example` (the Easy lineup).
-- **Hidden, dev/eval only**: `ai_expectimax` (the ML search baseline; usable by name from the CLI), `ai_bc` (a behavioral clone of Lookahead), `ai_ppo` (frozen v2 weights; the strength bar for `ppo:gate`).
+- **Picker and competitive surfaces**: the self-play personas `ai_conqueror` (the strongest net the game ships), `ai_blitz` and `ai_survivor`, which make up the Hard lineup (`docs/ml-bot/PERSONAS.md`); `ai_lookahead` (the strongest hand-written bot), `ai_strategist`, `ai_adaptive`; `ai_default` (the original game's AI, and the default Standard lineup). Personas are tagged `persona`, which keeps them out of the `ppo:gate` reference field.
+- **Picker only**: `ai_defensive`, `ai_example` (the Easy lineup). Defensive also plays in attract mode (`ATTRACT_BOT_IDS`).
+- **Hidden, dev/eval only**: `ai_expectimax` (the ML search baseline; usable by name from the CLI), `ai_bc` (a behavioral clone of Lookahead), `ai_ppo` (frozen v2 weights; the baseline seat in the `ppo:gate` field, whose default bar is `ai_lookahead`).
 
 ## UI and controller rules
 
