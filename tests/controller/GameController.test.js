@@ -3293,6 +3293,215 @@ describe('GameController', () => {
    * -----------------------------------------------------------------------
    */
 
+  /*
+   * -----------------------------------------------------------------------
+   * Reinforcing seat (#252)
+   * -----------------------------------------------------------------------
+   *
+   * endTurn publishes the next turn's state before the reinforcement dice land,
+   * so the current seat has already moved on. `reinforcingPlayer` names the
+   * seat whose dice they are, from that write until the next turn opens, and
+   * nothing may leave it behind.
+   */
+
+  describe('reinforcing seat (#252)', () => {
+    let land;
+
+    beforeEach(async () => {
+      const { applyAction } = await import('../../src/engine/index.js');
+      const base = applyAction.getMockImplementation();
+      // Every END_TURN adds a die to area 1, so there is always something to animate.
+      override(applyAction, (state, action) => {
+        const next = base(state, action);
+        if (action.type !== 'END_TURN') return next;
+        const areas = [...next.areas];
+        areas[1] = { ...areas[1], dice: areas[1].dice + 1 };
+        return { ...next, areas };
+      });
+      land = [];
+      renderer.animateReinforcements.mockImplementation(
+        () => new Promise(resolve => land.push(resolve))
+      );
+      store.setState({ preferences: { reducedMotion: 'off', animationSpeed: 1 } });
+    });
+
+    async function humanEndsTurn(config = { playerCount: 2, spectator: false }) {
+      await controller.startNewGame(config);
+      controller.acceptMap();
+      controller.endHumanTurn();
+      await flushPromises();
+    }
+
+    it('starts null', () => {
+      expect(store.getState().reinforcingPlayer).toBeNull();
+    });
+
+    it('names the ending seat until the next turn opens, for the human and for a bot', async () => {
+      await humanEndsTurn();
+      // The turn has already passed to seat 1, but the dice landing are seat 0's.
+      expect(renderer.animateReinforcements).toHaveBeenCalledTimes(1);
+      expect(store.getState().gameState.currentPlayerIndex).toBe(1);
+      expect(store.getState().reinforcingPlayer).toBe(0);
+
+      // Still set through the gap before the next turn, so the HUD has no third line.
+      land[0]();
+      await vi.advanceTimersByTimeAsync(99);
+      expect(store.getState().reinforcingPlayer).toBe(0);
+
+      // Seat 1's bot passes at once; now its dice are landing, on the human's seat.
+      await vi.advanceTimersByTimeAsync(1);
+      await flushPromises();
+      expect(renderer.animateReinforcements).toHaveBeenCalledTimes(2);
+      expect(store.getState().gameState.currentPlayerIndex).toBe(0);
+      expect(store.getState().awaitingInput).toBeNull();
+      expect(store.getState().reinforcingPlayer).toBe(1);
+
+      land[1]();
+      await vi.advanceTimersByTimeAsync(100);
+      expect(store.getState().awaitingInput).toBe('selectFrom');
+      expect(store.getState().reinforcingPlayer).toBeNull();
+    });
+
+    it('is published in the same write as the next turn, not as a step of its own', async () => {
+      await controller.startNewGame({ playerCount: 2, spectator: false });
+      controller.acceptMap();
+      const writes = [];
+      const unsubscribe = store.subscribe(state => writes.push(state));
+      controller.endHumanTurn();
+      unsubscribe();
+      const first = writes.findIndex(state => state.reinforcingPlayer === 0);
+      expect(first).toBeGreaterThanOrEqual(0);
+      expect(writes[first].gameState.currentPlayerIndex).toBe(1);
+      expect(writes.slice(0, first).every(state => state.gameState.currentPlayerIndex === 0)).toBe(
+        true
+      );
+    });
+
+    it('covers the instant update under reduced motion, then clears', async () => {
+      store.setState({ preferences: { reducedMotion: 'on', animationSpeed: 1 } });
+      await humanEndsTurn();
+      expect(renderer.animateReinforcements).not.toHaveBeenCalled();
+      expect(store.getState().reinforcingPlayer).toBe(0);
+      await vi.advanceTimersByTimeAsync(100);
+      // Seat 1's bot ended its turn in turn; the human's is open again.
+      await vi.advanceTimersByTimeAsync(100);
+      expect(store.getState().awaitingInput).toBe('selectFrom');
+      expect(store.getState().reinforcingPlayer).toBeNull();
+    });
+
+    it('clears when a failed animation lets the next turn open', async () => {
+      const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+      try {
+        renderer.animateReinforcements.mockImplementationOnce(() =>
+          Promise.reject(new Error('boom'))
+        );
+        await humanEndsTurn();
+        expect(store.getState().reinforcingPlayer).toBe(0);
+        await vi.advanceTimersByTimeAsync(100);
+        await flushPromises();
+        // Seat 1 is reinforcing now; seat 0's line is gone.
+        expect(store.getState().reinforcingPlayer).toBe(1);
+      } finally {
+        errorSpy.mockRestore();
+      }
+    });
+
+    it('is never set by the engine-failure bounce, and that bounce clears a stale one', async () => {
+      const { applyAction } = await import('../../src/engine/index.js');
+      await controller.startNewGame({ playerCount: 2, spectator: false });
+      controller.acceptMap();
+      store.setState({ reinforcingPlayer: 1 });
+      applyAction.mockImplementationOnce(() => {
+        throw new Error('State corrupted');
+      });
+      const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+      try {
+        controller.endHumanTurn();
+        await vi.runAllTimersAsync();
+      } finally {
+        errorSpy.mockRestore();
+      }
+      expect(store.getState().screen).toBe('title');
+      expect(store.getState().reinforcingPlayer).toBeNull();
+    });
+
+    it('clears when the reinforcement ends the game', async () => {
+      const { applyAction } = await import('../../src/engine/index.js');
+      const base = applyAction.getMockImplementation();
+      override(applyAction, (state, action) => {
+        const next = base(state, action);
+        return action.type === 'END_TURN' ? { ...next, phase: 'gameOver', winner: 0 } : next;
+      });
+      await humanEndsTurn();
+      expect(store.getState().reinforcingPlayer).toBe(0);
+      land[0]();
+      await vi.runAllTimersAsync();
+      expect(store.getState().screen).toBe('gameOver');
+      expect(store.getState().reinforcingPlayer).toBeNull();
+    });
+
+    it.each([
+      ['quit', c => c.goToTitle()],
+      ['replay', c => c.goToReplay({ metadata: {} })],
+      ['arena', c => c.goToArena()],
+      ['tournament', c => c.goToTournament()],
+      ['online leaderboard', c => c.goToOnlineLeaderboard()],
+    ])('clears when the player leaves mid-animation (%s)', async (_, leave) => {
+      await humanEndsTurn();
+      expect(store.getState().reinforcingPlayer).toBe(0);
+      leave(controller);
+      expect(store.getState().reinforcingPlayer).toBeNull();
+      // The abandoned animation finishing later writes nothing.
+      land[0]();
+      await vi.runAllTimersAsync();
+      expect(store.getState().reinforcingPlayer).toBeNull();
+    });
+
+    it('clears when spectating takes over the seat', async () => {
+      await controller.startNewGame({ playerCount: 2, spectator: false });
+      store.setState({ screen: 'gameOver', reinforcingPlayer: 1 });
+      const writes = [];
+      const unsubscribe = store.subscribe(state => writes.push(state));
+      await controller.startSpectate();
+      unsubscribe();
+      // The write that reopens the board drops the stale seat before any turn starts.
+      const reopen = writes.find(state => state.screen === 'playing');
+      expect(reopen.humanPlayerIndex).toBeNull();
+      expect(reopen.reinforcingPlayer).toBeNull();
+      // Seat 0's new bot passes at once, so its own reinforcement is what shows next.
+      expect(store.getState().reinforcingPlayer).toBe(0);
+    });
+
+    it('an abandoned game’s late animation neither clears nor sets the new game’s', async () => {
+      await humanEndsTurn();
+      expect(store.getState().reinforcingPlayer).toBe(0);
+
+      // A new game starts while the old reinforcement is still landing.
+      await controller.startNewGame({ playerCount: 2, spectator: false });
+      expect(store.getState().reinforcingPlayer).toBeNull();
+      controller.acceptMap();
+      controller.endHumanTurn();
+      await flushPromises();
+      expect(land).toHaveLength(2);
+      const current = store.getState().gameState;
+      expect(store.getState().reinforcingPlayer).toBe(0);
+
+      // The old animation lands: the new game's field and board are untouched,
+      // and no extra turn is scheduled.
+      land[0]();
+      await vi.advanceTimersByTimeAsync(150);
+      expect(store.getState().reinforcingPlayer).toBe(0);
+      expect(store.getState().gameState).toBe(current);
+      expect(renderer.animateReinforcements).toHaveBeenCalledTimes(2);
+
+      // And the new game's own landing still clears it as normal.
+      land[1]();
+      await vi.advanceTimersByTimeAsync(100);
+      await flushPromises();
+      expect(store.getState().reinforcingPlayer).toBe(1);
+    });
+  });
+
   describe('endTurn error handling', () => {
     it('sets error in store and navigates to title when applyAction throws', async () => {
       const { applyAction } = await import('../../src/engine/index.js');

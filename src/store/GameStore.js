@@ -38,6 +38,13 @@ import { DEFAULT_LUCK } from '../utils/config.js';
  *   result together when the dice settle. Null between attacks — every attack path nulls it once the animation is
  *   done.
  * @property {AnimationPhase} animationPhase
+ * @property {number | null} reinforcingPlayer - The seat whose end-of-turn
+ *   reinforcement dice are landing (#252). Set by GameController.endTurn in the
+ *   same write that publishes the next turn's state, which has already advanced
+ *   the current seat, and cleared when the next turn opens or the match ends or
+ *   is abandoned. The HUD reads it to say whose dice are landing. It is a
+ *   separate field, not an `animationPhase` value, so the readers that test
+ *   `animationPhase` keep their meaning.
  * @property {AwaitingInput} awaitingInput
  * @property {number | null} humanPlayerIndex
  * @property {number[] | null} candidateAreas - Territories the board hints are
@@ -169,6 +176,8 @@ const DEFAULT_STATE = {
   matchJournal: null,
   // The dead end: the human's turn, awaiting input, and no legal attack anywhere.
   noValidMoves: false,
+  // The seat whose end-of-turn reinforcements are landing; null otherwise (#252).
+  reinforcingPlayer: null,
   quitConfirmOpen: false,
   rulesOpen: false,
   settingsOpen: false,

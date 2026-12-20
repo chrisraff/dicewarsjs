@@ -99,6 +99,7 @@ function TurnPrompt({
   rolling,
   spectator,
   rollOnReselect,
+  reinforcing,
 }) {
   if (group) {
     const n = group.ids.length;
@@ -120,18 +121,33 @@ function TurnPrompt({
         All territories conquered.
       </Status>
     );
+  /*
+   * End-of-turn reinforcements (#252). The store has already moved the turn on,
+   * so `turn` names the NEXT seat here. `reinforcing` names the seat that just
+   * ended, and it stays set until the next turn opens.
+   */
+  if (reinforcing)
+    return reinforcing.own ? (
+      <Status icon="link" heading="Reinforcing…">
+        Placing dice on your territories.
+      </Status>
+    ) : (
+      <Status icon="link" heading={`${reinforcing.name} is reinforcing…`}>
+        Placing dice on their territories.
+      </Status>
+    );
   if (turn)
     return (
       <Status icon="target" heading={`${turn} is thinking…`}>
         {spectator ? 'Watching the game' : 'Waiting for your turn'}
       </Status>
     );
-  // The turn has passed to the player but input isn't open yet: the seat before
-  // them just ended its turn, so the dice being placed are that seat's, not the player's.
+  // The player's seat with input not yet open. The reinforcement before it is
+  // covered above, so this is only the moment before the turn starts.
   if (!awaiting)
     return (
-      <Status icon="link" heading="Reinforcing…">
-        Your turn starts when the dice land.
+      <Status icon="target" heading="Your turn">
+        Getting the board ready…
       </Status>
     );
   if (awaiting === 'selectTo')
@@ -189,6 +205,7 @@ export function GameOverlay({
   awaiting,
   pendingAttack,
   group,
+  reinforcingSeat = null,
   rollRef,
 }) {
   const noAttacks = useGameStore(store, s => s.noValidMoves);
@@ -197,6 +214,12 @@ export function GameOverlay({
   const preview = group ? null : pendingAttack;
   const own = current === human;
   const turn = own ? null : seatLabel(names, current);
+  const reinforcing =
+    reinforcingSeat == null
+      ? null
+      : reinforcingSeat === human
+        ? { own: true }
+        : { own: false, name: seatLabel(names, reinforcingSeat) };
   const inspecting = group || (own && awaiting === 'selectTo');
   const showKey = preview && prefs.showConnections !== 'off';
   const returnArea = group ? (pendingAttack?.to ?? source ?? group.ids[0]) : source;
@@ -247,6 +270,7 @@ export function GameOverlay({
               rolling={rolling}
               spectator={human === null}
               rollOnReselect={prefs.rollOnReselect !== 'off'}
+              reinforcing={reinforcing}
             />
             {rolling && <div className="tt-roll-zone" ref={rollRef} aria-hidden="true" />}
             {/* Keep Clear above the dock while inspecting a pending attack.

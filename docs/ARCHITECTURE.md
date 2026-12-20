@@ -164,6 +164,13 @@ applyAction({ type: 'END_TURN' })
   → advance to next player
 ```
 
+`GameController.endTurn` publishes the next turn's state before the dice land,
+so the store's current seat has already moved on. The same write sets
+`reinforcingPlayer` to the seat that just ended its turn. It stays set through
+the animation and the short pause after it, and the next turn's start clears it
+(as do game over and every route that abandons the match). The HUD reads it to
+say whose dice are landing.
+
 ### Daily Conquest and the campaign journal
 
 Human games also keep a small campaign journal (`src/game/matchJournal.js`)

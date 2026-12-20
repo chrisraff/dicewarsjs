@@ -58,6 +58,7 @@ export function GameHUD({ store, controller, settings, boardRef, rollRef }) {
   const awaiting = useGameStore(store, s => s.awaitingInput);
   const group = useGameStore(store, s => s.supplyGroup);
   const preview = useGameStore(store, s => s.attackPreview);
+  const reinforcing = useGameStore(store, s => s.reinforcingPlayer);
   if (!game) return null;
 
   const current = game.turnOrder[game.currentPlayerIndex];
@@ -92,6 +93,7 @@ export function GameHUD({ store, controller, settings, boardRef, rollRef }) {
         awaiting={awaiting}
         pendingAttack={preview}
         group={group}
+        reinforcingSeat={reinforcing}
       />
       <SupplyStatus
         game={game}

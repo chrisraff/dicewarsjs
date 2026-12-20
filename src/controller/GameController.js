@@ -62,6 +62,7 @@ const ABANDONED_MATCH_STATE = {
   dailyResult: null,
   matchJournal: null,
   noValidMoves: false,
+  reinforcingPlayer: null,
 };
 
 /**
@@ -493,6 +494,7 @@ export function createGameController(store, renderer, soundManager, preferencesM
         focusedAreaId: null,
         candidateAreas: null,
         noValidMoves: false,
+        reinforcingPlayer: null,
         humanEliminated: false,
         gameOverReason: null,
         /*
@@ -801,19 +803,24 @@ export function createGameController(store, renderer, soundManager, preferencesM
     store.setState({ rulesOpen: false });
   }
 
+  /*
+   * The menu routes below abandon any game in progress by bumping the start id.
+   * They also drop `reinforcingPlayer` (#252), because the abandoned endTurn
+   * returns without writing once its ownership check fails.
+   */
   function goToArena() {
     gameStartId++;
-    store.setState({ screen: 'arena' });
+    store.setState({ screen: 'arena', reinforcingPlayer: null });
   }
 
   function goToTournament() {
     gameStartId++;
-    store.setState({ screen: 'tournament' });
+    store.setState({ screen: 'tournament', reinforcingPlayer: null });
   }
 
   function goToOnlineLeaderboard() {
     gameStartId++;
-    store.setState({ screen: 'onlineLeaderboard' });
+    store.setState({ screen: 'onlineLeaderboard', reinforcingPlayer: null });
   }
 
   function goToReplay(replay) {
@@ -821,7 +828,12 @@ export function createGameController(store, renderer, soundManager, preferencesM
     replayRenderedState = null;
     const { screen } = store.getState();
     const replayOrigin = ATTRACT_SCREENS.includes(screen) ? screen : null;
-    store.setState({ screen: 'replay', currentReplay: replay, replayOrigin });
+    store.setState({
+      screen: 'replay',
+      currentReplay: replay,
+      replayOrigin,
+      reinforcingPlayer: null,
+    });
   }
 
   /**
@@ -1553,6 +1565,8 @@ export function createGameController(store, renderer, soundManager, preferencesM
       dailyResult: result,
       // The playing screen is going away; a dead-end notice must not outlive it.
       noValidMoves: false,
+      // Nor may the end-turn reinforcement that led here (#252).
+      reinforcingPlayer: null,
       currentReplay: replay,
       humanEliminated,
       gameOverReason: drawReason,
@@ -1674,6 +1688,7 @@ export function createGameController(store, renderer, soundManager, preferencesM
       humanEliminated: false,
       ...EMPTY_SELECTION,
       awaitingInput: null,
+      reinforcingPlayer: null,
       error: null,
       // BoardFocus unmounts with the human seat, and that unmount is as silent
       // as the game-over one — so the mirror is closed here too (#211).
@@ -1793,12 +1808,21 @@ export function createGameController(store, renderer, soundManager, preferencesM
       }
     }
 
+    /*
+     * The seat whose turn just ended stays named as reinforcing (#252) from
+     * this write until the next turn opens: through the dice animation, or the
+     * instant update under reduced motion, and the 100 ms gap after it, so the
+     * HUD goes straight from "<seat> is reinforcing" to the next turn's line.
+     * Published with the new board rather than as a write of its own, so the
+     * announcer sees no extra step between the last roll and this one.
+     */
     store.setState({
       gameState: nextState,
       matchJournal: stepJournal(prevState, nextState),
       ...EMPTY_SELECTION,
       awaitingInput: null,
       animationPhase: 'idle',
+      reinforcingPlayer: prevState.turnOrder[prevState.currentPlayerIndex],
     });
     if (selectedFrom != null) renderer?.hexGrid?.clearSelectionHighlights();
     refreshCandidateHighlights(); // the turn is over — nothing left to offer
@@ -1837,7 +1861,9 @@ export function createGameController(store, renderer, soundManager, preferencesM
     clearNextTurnTimer();
     nextTurnTimer = setTimeout(() => {
       nextTurnTimer = null;
-      if (startId === gameStartId) startTurn();
+      if (startId !== gameStartId) return;
+      store.setState({ reinforcingPlayer: null });
+      startTurn();
     }, 100);
   }
 

@@ -7,7 +7,7 @@ import { GameHUD } from '../../src/ui/GameHUD.jsx';
 import { COLORBLIND_PLAYER_COLORS_CSS, PLAYER_COLORS_CSS } from '../../src/renderer/constants.js';
 import { crossroads } from '../helpers/tabletop.js';
 
-let root, store, controller, renderer, finish;
+let root, store, controller, renderer, finish, endTurnForReal;
 const find = selector => root.querySelector(selector);
 const area = id => find(`#dw-area-${id}`);
 const click = el => act(() => el.click());
@@ -51,6 +51,7 @@ beforeEach(() => {
     },
   };
   controller = createGameController(store, renderer);
+  endTurnForReal = controller.endHumanTurn;
   controller.endHumanTurn = vi.fn();
   act(() => render(h(GameHUD, { store, controller }), root));
 });
@@ -252,16 +253,83 @@ describe('below-board attack preview', () => {
       { areaId: 16, oldDice: 3, newDice: 5 },
     ]);
     expect(gameState.areas[16].owner).toBe(3);
-    expect(prompt()).toContain('Reinforcing…');
-    expect(prompt()).toContain('Your turn starts when the dice land.');
+    expect(store.getState().reinforcingPlayer).toBe(3);
+    expect(prompt()).toContain('Survivor is reinforcing…');
+    expect(prompt()).toContain('Placing dice on their territories.');
     expect(prompt()).not.toContain('your territories');
     expect(end().getAttribute('aria-disabled')).toBe('true');
+    // The dice have landed, but the turn has not opened yet: still Survivor's line.
+    await act(async () => {
+      land();
+      await vi.advanceTimersByTimeAsync(50);
+    });
+    expect(prompt()).toContain('Survivor is reinforcing…');
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(50);
+    });
+    expect(store.getState().awaitingInput).toBe('selectFrom');
+    expect(store.getState().reinforcingPlayer).toBeNull();
+    expect(prompt()).toContain('Choose your stack');
+  });
+
+  it('calls the player’s own reinforcements theirs, then names the next bot’s', async () => {
+    vi.useFakeTimers();
+    let land;
+    renderer.animateReinforcements = vi.fn(
+      () =>
+        new Promise(resolve => {
+          land = resolve;
+        })
+    );
+    const { preferences } = store.getState();
+    set({ preferences: { ...preferences, reducedMotion: 'off' } });
+    act(() => endTurnForReal());
+    await act(async () => {
+      await Promise.resolve();
+    });
+    // The store has already handed the turn to Blitz, but these dice are the player's.
+    const { gameState } = store.getState();
+    expect(gameState.turnOrder[gameState.currentPlayerIndex]).toBe(2);
+    expect(renderer.animateReinforcements).toHaveBeenCalledOnce();
+    expect(prompt()).toContain('Reinforcing…');
+    expect(prompt()).toContain('Placing dice on your territories.');
+    expect(prompt()).not.toContain('is thinking');
+    // No bot is loaded for Blitz, so it ends its turn as soon as it opens.
     await act(async () => {
       land();
       await vi.advanceTimersByTimeAsync(100);
     });
-    expect(store.getState().awaitingInput).toBe('selectFrom');
-    expect(prompt()).toContain('Choose your stack');
+    expect(renderer.animateReinforcements).toHaveBeenCalledTimes(2);
+    expect(store.getState().reinforcingPlayer).toBe(2);
+    expect(prompt()).toContain('Blitz is reinforcing…');
+    expect(prompt()).toContain('Placing dice on their territories.');
+  });
+
+  it('names the reinforcing bot to a spectator', () => {
+    renderer.animateReinforcements = vi.fn(() => new Promise(() => {}));
+    const { gameState: game, preferences } = store.getState();
+    set({
+      gameState: { ...game, currentPlayerIndex: game.turnOrder.indexOf(3) },
+      humanPlayerIndex: null,
+      awaitingInput: null,
+      preferences: { ...preferences, reducedMotion: 'off' },
+    });
+    act(() => controller.acceptMap());
+    const { gameState } = store.getState();
+    expect(gameState.turnOrder[gameState.currentPlayerIndex]).toBe(0);
+    expect(store.getState().reinforcingPlayer).toBe(3);
+    expect(prompt()).toContain('Survivor is reinforcing…');
+    expect(prompt()).not.toContain('your territories');
+    // Seat 0 is a bot like any other once nobody is playing it.
+    set({ reinforcingPlayer: 0, playerNames: ['Defensive', 'Conqueror', 'Blitz', 'Survivor'] });
+    expect(prompt()).toContain('Defensive is reinforcing…');
+  });
+
+  it('says the turn is about to open in the moment before input is armed', () => {
+    set({ awaitingInput: null });
+    expect(prompt()).toContain('Your turn');
+    expect(prompt()).toContain('Getting the board ready…');
+    expect(prompt()).not.toContain('Reinforcing');
   });
 
   it('names the active bot by turn order without offering human actions', () => {
