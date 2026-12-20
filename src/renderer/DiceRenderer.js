@@ -10,6 +10,10 @@ import { SHEET_COLUMNS, STACK_BOX, sheetURL, stackArt } from './stackArt.js';
 import { COLUMN_LIMIT, MIN_STACK_WIDTH, planNumbers, planStacks } from './stackLayout.js';
 
 const RESOLUTION = 2.5;
+// A failed sheet request is retried on a later draw, after a growing pause,
+// so one network blip doesn't leave the board on numbers for the session.
+const SHEET_ATTEMPTS = 3;
+const SHEET_RETRY_MS = 2000;
 const ANCHOR = { x: -STACK_BOX.x / STACK_BOX.width, y: -STACK_BOX.y / STACK_BOX.height };
 const hasDice = area => area?.size > 0 && area.owner >= 0 && area.dice > 0;
 
@@ -84,6 +88,8 @@ export class DiceRenderer {
     this._scaleY = 1;
     this._fontReady = false;
     this._sheet = null;
+    this._sheetFailures = 0;
+    this._sheetRetryAt = 0;
 
     // A late font upgrades just the numbered textures, in place.
     if (typeof document !== 'undefined' && document.fonts?.load) {
@@ -121,9 +127,21 @@ export class DiceRenderer {
       this._plan = null;
       this._layout();
     };
-    sheet.onerror = () =>
-      console.warn('[DiceRenderer] Could not load dice artwork. Using numbers.');
+    sheet.onerror = () => {
+      // Drop the broken image so a later _layout can request a fresh one.
+      sheet.onload = null;
+      sheet.onerror = null;
+      this._sheet = null;
+      this._sheetFailures++;
+      this._sheetRetryAt = Date.now() + SHEET_RETRY_MS * this._sheetFailures;
+      const retry = this._sheetFailures < SHEET_ATTEMPTS ? ' Will retry.' : '';
+      console.warn(`[DiceRenderer] Could not load dice artwork. Using numbers.${retry}`);
+    };
     sheet.src = sheetURL;
+  }
+
+  _wantsSheet() {
+    return !this._sheet && this._sheetFailures < SHEET_ATTEMPTS && Date.now() >= this._sheetRetryAt;
   }
 
   setGroup(ids) {
@@ -273,7 +291,7 @@ export class DiceRenderer {
     if (!this._pieces.size) return;
     let mode = this._displayMode;
     if (mode === 'dice') mode = this._compact ? 'angled' : 'stacks';
-    if (mode !== 'number' && !this._sheet) this._loadSheet();
+    if (mode !== 'number' && this._wantsSheet()) this._loadSheet();
     if (!this._sheet?.complete || !this._sheet.naturalWidth) mode = 'number';
 
     const x = this._scaleX;

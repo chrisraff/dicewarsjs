@@ -382,6 +382,117 @@ describe('responsive board pieces', () => {
   });
 });
 
+describe('dice artwork retries', () => {
+  let sheets;
+  let now;
+  let warn;
+
+  beforeEach(() => {
+    sheets = [];
+    now = 1_000_000;
+    vi.spyOn(Date, 'now').mockImplementation(() => now);
+    warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    vi.stubGlobal(
+      'Image',
+      vi.fn(() => {
+        const image = { complete: false, naturalWidth: 0 };
+        sheets.push(image);
+        return image;
+      })
+    );
+  });
+
+  function fail(image) {
+    image.complete = true;
+    image.onerror();
+  }
+
+  it('retries a failed sheet on a later draw and leaves number mode once it arrives', () => {
+    mount();
+    expect(sheets).toHaveLength(1);
+    const [first] = sheets;
+    fail(first);
+    expect(first.onload).toBeNull();
+    expect(first.onerror).toBeNull();
+    expect(warn).toHaveBeenLastCalledWith(expect.stringContaining('Will retry'));
+
+    // Draws during the pause keep the numbers without a new request.
+    renderer.drawAll(state, geometry);
+    expect(sheets).toHaveLength(1);
+
+    now += 2000;
+    renderer.drawAll(state, geometry);
+    expect(sheets).toHaveLength(2);
+    // An in-flight retry is not duplicated by further draws.
+    renderer.drawAll(state, geometry);
+    expect(sheets).toHaveLength(2);
+    expect(ctx.drawImage).not.toHaveBeenCalled();
+
+    const [, second] = sheets;
+    const [piece] = renderer.container.children;
+    const numbers = piece.texture;
+    second.complete = true;
+    second.naturalWidth = 1024;
+    second.onload();
+    expect(numbers.destroyed).toBe(true);
+    expect(ctx.drawImage).toHaveBeenCalled();
+    expect(ctx.drawImage.mock.calls[0][0]).toBe(second);
+  });
+
+  it('retries after a style change away from numbers', () => {
+    mount('number');
+    expect(sheets).toHaveLength(0);
+    renderer.setDiceDisplayMode('angled');
+    renderer.drawAll(state, geometry);
+    fail(sheets[0]);
+    now += 2000;
+    renderer.setDiceDisplayMode('stacks');
+    renderer.drawAll(state, geometry);
+    expect(sheets).toHaveLength(2);
+  });
+
+  it('stops requesting after the capped number of failures', () => {
+    mount();
+    for (let attempt = 1; attempt <= 3; attempt++) {
+      expect(sheets).toHaveLength(attempt);
+      fail(sheets.at(-1));
+      now += 60_000;
+      renderer.drawAll(state, geometry);
+    }
+    expect(sheets).toHaveLength(3);
+    expect(warn).toHaveBeenLastCalledWith(expect.not.stringContaining('Will retry'));
+    renderer.setDiceDisplayMode('angled');
+    now += 60_000;
+    renderer.drawAll(state, geometry);
+    expect(sheets).toHaveLength(3);
+    expect(ctx.drawImage).not.toHaveBeenCalled();
+    expect(ctx.fillText).toHaveBeenCalled();
+  });
+
+  it('makes one request per draw even when the error fires synchronously', () => {
+    vi.stubGlobal(
+      'Image',
+      vi.fn(() => {
+        const image = { complete: false, naturalWidth: 0 };
+        Object.defineProperty(image, 'src', {
+          set() {
+            this.complete = true;
+            this.onerror();
+          },
+        });
+        sheets.push(image);
+        return image;
+      })
+    );
+    mount();
+    expect(sheets).toHaveLength(1);
+    renderer.drawAll(state, geometry);
+    renderer.setScale(0.8, 0.8, desktop, bounds);
+    expect(sheets).toHaveLength(1);
+    expect(ctx.fillText).toHaveBeenCalled();
+  });
+});
+
 describe('dice numeral font loading', () => {
   it('upgrades fallback text in place after the font arrives', async () => {
     document.fonts = { load: () => Promise.resolve([{}]) };
