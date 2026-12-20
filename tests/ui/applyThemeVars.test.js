@@ -8,8 +8,8 @@
  * Tournament, and every other screen in step with the theme preference.
  */
 
-import { readFileSync } from 'node:fs';
-import { resolve } from 'node:path';
+import { readdirSync, readFileSync } from 'node:fs';
+import { join, relative, resolve } from 'node:path';
 import { applyThemeVars, hexToRgba, VAR_MAP } from '../../src/ui/applyThemeVars.js';
 import { THEMES } from '../../src/renderer/themes.js';
 
@@ -149,5 +149,98 @@ describe('index.html first-paint :root defaults', () => {
     /* Collapse whitespace so a Prettier re-wrap of the tag doesn't fail this. */
     const collapsed = indexHtml.replace(/\s+/g, ' ');
     expect(collapsed).toContain(`<meta name="theme-color" content="${THEMES.dark.bodyBg}" />`);
+  });
+});
+
+describe('every var(--ui-*) the UI reads is one applyThemeVars writes (#250)', () => {
+  /*
+   * A typo such as `var(--ui-table-surfce)` is valid CSS: the property quietly
+   * falls back to its inherited or initial value and nothing throws. Since
+   * #244 nearly every colour lives in src/ui/*.css, so scan the stylesheets as
+   * well as the JS. The defined set is not restated here: it is whatever
+   * applyThemeVars actually writes for each theme (VAR_MAP plus the derived
+   * --ui-danger-soft), so the check follows the bridge as it changes. Anything
+   * a stylesheet declares for itself as `--ui-x:` counts too. index.html's
+   * first-paint block is not a source: it is pinned above to this same set,
+   * and a variable defined only there would never follow a theme switch.
+   */
+  const UI_DIR = resolve(process.cwd(), 'src/ui');
+
+  function sourceFiles(dir = UI_DIR) {
+    return readdirSync(dir, { withFileTypes: true }).flatMap(entry => {
+      const path = join(dir, entry.name);
+      if (entry.isDirectory()) return sourceFiles(path);
+      return /\.(css|jsx?)$/.test(entry.name) ? [path] : [];
+    });
+  }
+
+  /** Blank comments, keeping line numbers; `//` only outside CSS and after no colon. */
+  function stripComments(source, path) {
+    const blank = text => text.replace(/[^\n]/g, ' ');
+    const out = source.replace(/\/\*[\s\S]*?\*\//g, blank);
+    if (path.endsWith('.css')) return out;
+    return out.replace(/(^|[^:\\])\/\/[^\n]*/gm, (m, lead) => lead + blank(m.slice(lead.length)));
+  }
+
+  /** Every `var(--ui-…)` in a source text, as `{ name, line }`. */
+  function uiVarReferences(source) {
+    return [...source.matchAll(/var\(\s*(--ui-[\w-]+)/g)].map(match => ({
+      name: match[1],
+      line: source.slice(0, match.index).split('\n').length,
+    }));
+  }
+
+  /** What applyThemeVars writes for one theme, captured from a stand-in root. */
+  function writtenVars(themeName) {
+    const out = {};
+    const root = {
+      style: { setProperty: (name, value) => (out[name] = value) },
+      ownerDocument: document,
+    };
+    applyThemeVars(themeName, { root, body: document.createElement('div') });
+    return out;
+  }
+
+  const files = sourceFiles().sort();
+  const sources = files.map(path => ({
+    file: relative(UI_DIR, path),
+    text: stripComments(readFileSync(path, 'utf8'), path),
+  }));
+  const declaredInCss = new Set(
+    sources
+      .filter(({ file }) => file.endsWith('.css'))
+      .flatMap(({ text }) => [...text.matchAll(/(--ui-[\w-]+)\s*:/g)].map(m => m[1]))
+  );
+  const references = sources.flatMap(({ file, text }) =>
+    uiVarReferences(text).map(ref => ({ ...ref, file }))
+  );
+
+  it('finds stylesheets and their theme variables to check', () => {
+    expect(files.filter(path => path.endsWith('.css')).length).toBeGreaterThan(5);
+    expect(references.filter(({ file }) => file.endsWith('.css')).length).toBeGreaterThan(50);
+  });
+
+  it.each(Object.keys(THEMES))('defines every referenced --ui-* variable in the %s theme', name => {
+    const written = writtenVars(name);
+    const undefinedRefs = references
+      .filter(({ name: cssVar }) => {
+        if (declaredInCss.has(cssVar)) return false;
+        const value = written[cssVar];
+        return typeof value !== 'string' || value === '' || value === 'undefined';
+      })
+      .map(({ name: cssVar, file, line }) => `${cssVar} (${file}:${line})`);
+    expect(undefinedRefs).toEqual([]);
+  });
+
+  it('reports a misspelt variable with its file and line', () => {
+    const source = [
+      '.a {',
+      '  color: var(--ui-text);',
+      '  background: var(--ui-table-surfce);',
+      '}',
+    ];
+    const written = writtenVars('dark');
+    const found = uiVarReferences(source.join('\n')).filter(({ name }) => !(name in written));
+    expect(found).toEqual([{ name: '--ui-table-surfce', line: 3 }]);
   });
 });

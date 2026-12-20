@@ -2,47 +2,10 @@
  * jsdom cannot measure layout. Pin the touch sizes in the external sheets,
  * including any compact overrides. Desktop and touch now share these floors.
  */
-import { readFileSync } from 'node:fs';
-
-/**
- * Every style rule in source order, with the at-rule it sits in (null at the
- * top level), so a pin can ask which declaration wins on equal specificity.
- */
-function rules(sheet) {
-  const css = readFileSync(`src/ui/${sheet}.css`, 'utf8').replace(/\/\*[\s\S]*?\*\//g, '');
-  const out = [];
-  const preludes = [];
-  let start = 0;
-  for (let i = 0; i < css.length; i += 1) {
-    if (css[i] === '{') {
-      preludes.push(css.slice(start, i).trim());
-      start = i + 1;
-    } else if (css[i] === '}') {
-      const selectors = preludes.pop();
-      const media = preludes.at(-1) ?? null;
-      if (!selectors.startsWith('@')) out.push({ selectors, body: css.slice(start, i), media });
-      start = i + 1;
-    }
-  }
-  return out;
-}
-
-function pick(body, property) {
-  return body
-    .split(';')
-    .map(rule => rule.trim())
-    .filter(declaration => declaration.startsWith(`${property}:`))
-    .map(declaration => declaration.slice(property.length + 1).trim());
-}
-
-function declarations(sheet, selector, property) {
-  return rules(sheet)
-    .filter(({ selectors }) => selectors.split(',').some(name => name.trim() === selector))
-    .flatMap(({ body, media }) => pick(body, property).map(value => ({ value, media })));
-}
+import { declared, pick, rules, selectorList } from '../helpers/cssSheets.js';
 
 function values(sheet, selector, property) {
-  return declarations(sheet, selector, property).map(({ value }) => value);
+  return declared(sheet, selector, property).map(({ value }) => value);
 }
 
 /** The guaranteed lower bound of `NNpx`, `max(NNpx, …)` or `clamp(NNpx, …)`. */
@@ -110,15 +73,14 @@ describe('Tabletop touch targets', () => {
   it('lets the coarse-pointer floor win for the Clear button', () => {
     // Every rule for this selector ties on specificity, so the last min-height in the sheet wins
     // wherever its media query matches. A later one, even in a landscape block, undoes the floor.
-    const last = declarations('tabletop', '.dw-table .tt-clear', 'min-height').at(-1);
+    const last = declared('tabletop', '.dw-table .tt-clear', 'min-height').at(-1);
     expect(last?.media).toBe('@media (pointer: coarse)');
     expect(px(last.value)).toBeGreaterThanOrEqual(40);
     // A more specific rule for the button would win regardless of order.
     const others = rules('tabletop').flatMap(({ selectors, body }) =>
-      selectors
-        .split(',')
-        .map(name => name.trim())
-        .some(name => name !== '.dw-table .tt-clear' && /\.tt-clear(?![\w-])[^\s>+~]*$/.test(name))
+      selectorList(selectors).some(
+        name => name !== '.dw-table .tt-clear' && /\.tt-clear(?![\w-])[^\s>+~]*$/.test(name)
+      )
         ? pick(body, 'min-height')
         : []
     );

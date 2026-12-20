@@ -11,7 +11,68 @@ import {
   COLORBLIND_PLAYER_COLORS,
   COLORBLIND_PLAYER_COLORS_CSS,
 } from '../../src/renderer/constants.js';
+import { applyThemeVars } from '../../src/ui/applyThemeVars.js';
 import { contrast, parseColor, surface, WCAG } from '../helpers/contrast.js';
+import {
+  customProperties,
+  declaredOnce,
+  gradientStops,
+  resolveColor,
+  rules,
+  selectorList,
+} from '../helpers/cssSheets.js';
+import { FIXED_COLOR_PAIRS } from '../helpers/fixedColorPairs.js';
+
+/*
+ * The stylesheets carry weights and colours of their own on top of the theme
+ * (#250). These read them, so a contrast pin re-measures whatever the CSS
+ * really says instead of a copy of it.
+ */
+
+/** The `--ui-*` values applyThemeVars writes for a theme, captured from a stand-in root. */
+function themeVars(name) {
+  const out = {};
+  const root = { style: { setProperty: (k, v) => (out[k] = v) }, ownerDocument: document };
+  applyThemeVars(name, { root, body: document.createElement('div') });
+  return out;
+}
+
+/** Theme variables plus the shared aliases tabletop.css puts on :root (--lilac, --sub, …). */
+function tableVars(name) {
+  return { ...themeVars(name), ...customProperties('tabletop', ':root') };
+}
+
+/** The `.dw-table` attributes each theme or palette switches on, as GameHUD sets them. */
+const TABLE_ATTRIBUTES = { dark: [], light: ['[data-light]'] };
+const COLOR_BLIND_ATTRIBUTE = '[data-wong]';
+
+/**
+ * The `--seat-tint` that applies to `.dw-table` carrying `attributes`: the
+ * base rule, then every `.dw-table[attr]` / `.dw-table:is([a], [b])` override
+ * whose attribute is present, in source order. A selector shape this does not
+ * understand throws, so a restructure cannot quietly drop an override.
+ */
+function seatTint(attributes) {
+  let tint = null;
+  for (const { selectors, body, media } of rules('tabletop')) {
+    if (media !== null || !/--seat-tint\s*:/.test(body)) continue;
+    const [value] = body.match(/--seat-tint\s*:\s*([^;]+)/).slice(1);
+    for (const selector of selectorList(selectors)) {
+      let applies;
+      if (selector === '.dw-table') applies = true;
+      else {
+        const is = /^\.dw-table:is\(([^)]*)\)$/.exec(selector);
+        const plain = /^\.dw-table((?:\[[\w-]+\])+)$/.exec(selector);
+        if (is) applies = selectorList(is[1]).some(attr => attributes.includes(attr));
+        else if (plain) applies = plain[1].match(/\[[\w-]+\]/g).every(a => attributes.includes(a));
+        else throw new Error(`seatTint: cannot read the --seat-tint selector "${selector}"`);
+      }
+      if (applies) tint = value.trim();
+    }
+  }
+  if (tint === null) throw new Error('seatTint: tabletop.css declares no --seat-tint on .dw-table');
+  return tint;
+}
 
 describe('themes', () => {
   /*
@@ -144,8 +205,12 @@ describe('opaque Tabletop panels', () => {
     name => {
       const t = THEMES[name];
       const accent = parseColor(t.uiTableAccent);
-      const current = surface(t.uiTableBase, { ...accent, a: 0.17 });
-      const setting = surface(t.uiTableBase, { ...accent, a: 0.13 });
+      // The tints as hubs.css and dialogs.css mix them, so a heavier tint re-runs these checks.
+      const vars = tableVars(name);
+      const tint = (sheet, selector) =>
+        surface(t.uiTableBase, resolveColor(declaredOnce(sheet, selector, 'background'), vars));
+      const current = tint('hubs', '.dw-tab[aria-current]');
+      const setting = tint('dialogs', ".dw-set-opt[aria-pressed='true']");
       expect(contrast(t.uiText, current)).toBeGreaterThanOrEqual(WCAG.AA_TEXT);
       expect(contrast(t.uiTableGold, current)).toBeGreaterThanOrEqual(WCAG.AA_NON_TEXT);
       expect(contrast(accent, setting)).toBeGreaterThanOrEqual(WCAG.AA_TEXT);
@@ -155,7 +220,11 @@ describe('opaque Tabletop panels', () => {
 });
 
 describe('Tabletop contrast', () => {
-  it.each(['dark', 'light'])(
+  it('knows which .dw-table attributes every theme switches on', () => {
+    expect(Object.keys(TABLE_ATTRIBUTES).sort()).toEqual(Object.keys(THEMES).sort());
+  });
+
+  it.each(Object.keys(THEMES))(
     'keeps the dock, sidebar, and group count legible in %s mode',
     name => {
       const t = THEMES[name];
@@ -164,11 +233,15 @@ describe('Tabletop contrast', () => {
           expect(contrast(ink, background)).toBeGreaterThanOrEqual(WCAG.AA_TEXT);
         }
       }
+      // The dock's seat name, mixed exactly as tabletop.css mixes it, with the
+      // --seat-tint the stylesheet sets for this theme and palette.
+      const seatInk = declaredOnce('tabletop', '.tt-player[data-target] .tt-name', 'color');
       for (const palette of [PLAYER_COLORS_CSS, COLORBLIND_PLAYER_COLORS_CSS]) {
-        const weight = name === 'light' || palette === COLORBLIND_PLAYER_COLORS_CSS ? 0.28 : 0.45;
+        const attributes = [...TABLE_ATTRIBUTES[name]];
+        if (palette === COLORBLIND_PLAYER_COLORS_CSS) attributes.push(COLOR_BLIND_ATTRIBUTE);
+        const vars = { ...tableVars(name), '--seat-tint': seatTint(attributes) };
         for (const seat of palette) {
-          // Same sRGB mix as the dock's seat name.
-          const ink = surface(t.uiText, { ...parseColor(seat), a: weight });
+          const ink = resolveColor(seatInk, { ...vars, '--seat': seat });
           for (const background of [t.uiTableBase, t.uiTableSurface, t.uiTableOcean]) {
             expect(contrast(ink, background)).toBeGreaterThanOrEqual(WCAG.AA_TEXT);
           }
@@ -187,4 +260,61 @@ describe('Tabletop contrast', () => {
       });
     }
   );
+});
+
+/** Every opaque colour along a gradient: its stops and ten steps between each pair. */
+function alongGradient(stops) {
+  if (stops.length === 1) return stops;
+  return stops.slice(1).flatMap((to, i) => {
+    const from = stops[i];
+    return Array.from({ length: 11 }, (_, step) => {
+      const k = step / 10;
+      const mix = c => from[c] + (to[c] - from[c]) * k;
+      return { r: mix('r'), g: mix('g'), b: mix('b'), a: mix('a') };
+    });
+  });
+}
+
+describe('fixed-colour pairs in the stylesheets (#250)', () => {
+  /*
+   * These pairs never pass through a theme variable, so no theme test reaches
+   * them. The colours are read from the CSS and resolved with no variables at
+   * all: a pair that starts using one is no longer fixed, and fails here until
+   * it is measured per theme instead.
+   */
+  it.each(FIXED_COLOR_PAIRS.map(pair => [pair.name, pair]))(
+    'keeps the %s legible on its own colour',
+    (_, { sheet, ink, paint, minimum }) => {
+      const fg = resolveColor(declaredOnce(sheet, ink, 'color'));
+      const backgrounds = alongGradient(gradientStops(declaredOnce(sheet, paint, 'background')));
+      expect(backgrounds.length).toBeGreaterThan(0);
+      for (const background of backgrounds) {
+        expect(fg.a).toBe(1);
+        expect(background.a).toBe(1);
+        expect(contrast(fg, background)).toBeGreaterThanOrEqual(WCAG[minimum]);
+      }
+    }
+  );
+
+  /*
+   * The pressed home chip (player count, map size, difficulty) sets its own
+   * ink and fill per theme in home.css: a mix of the theme accent in dark, the
+   * accent itself in light. Resolved through the same scopes TitleScreen
+   * renders: `.dw-home`, plus `[data-light]` under the light theme.
+   */
+  const HOME_SCOPES = { dark: ['.dw-home'], light: ['.dw-home', '.dw-home[data-light]'] };
+  const CHIP = ".home-choices button[aria-pressed='true']";
+
+  it('knows the home scopes for every theme', () => {
+    expect(Object.keys(HOME_SCOPES).sort()).toEqual(Object.keys(THEMES).sort());
+  });
+
+  it.each(Object.keys(THEMES))('keeps the selected home chip legible in the %s theme', name => {
+    const vars = tableVars(name);
+    for (const scope of HOME_SCOPES[name]) Object.assign(vars, customProperties('home', scope));
+    const ink = resolveColor(declaredOnce('home', CHIP, 'color'), vars);
+    const fill = resolveColor(declaredOnce('home', CHIP, 'background'), vars);
+    expect(fill.a).toBe(1);
+    expect(contrast(ink, fill)).toBeGreaterThanOrEqual(WCAG.AA_TEXT);
+  });
 });
