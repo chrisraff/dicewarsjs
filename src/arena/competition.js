@@ -4,12 +4,18 @@
  * replay leave the worker.
  */
 import { runArena } from './arenaRunner.js';
-import { PLAYER_VISIBLE_BOTS } from './competitiveBots.js';
+import { loadCompetitiveBots } from './competitiveBots.js';
+import { COMPETITIVE_ROSTER } from './competitiveRoster.js';
 import { assertNoHandicap } from './matchRunner.js';
 import { createReplay } from './replayFormat.js';
 import { runRoundRobin, runSingleElimination } from './tournament.js';
 
+const MODES = ['arena', 'round-robin', 'single-elimination'];
+
 /**
+ * Validates the whole request before loading any bot, so a rejected request
+ * downloads no policy net. Loads only the selected bots, then runs.
+ *
  * @param {Object} request
  * @param {'arena'|'round-robin'|'single-elimination'} request.mode
  * @param {string[]} request.botIds - Selected bots in any order
@@ -17,15 +23,24 @@ import { runRoundRobin, runSingleElimination } from './tournament.js';
  * @param {number} request.baseSeed
  * @param {(completed: number) => void} [onProgress] - Attempt count, including failures
  */
-export function runCompetition(request, onProgress) {
+export async function runCompetition(request, onProgress) {
   assertNoHandicap(request, 'runCompetition');
   const { mode, botIds, games, baseSeed } = request;
   if (!Array.isArray(botIds) || botIds.length < 2) throw new Error('Choose at least two bots.');
   // Keep seeded seats stable when a bot is deselected and then reselected.
-  const bots = PLAYER_VISIBLE_BOTS.filter(bot => botIds.includes(bot.id));
-  if (bots.length !== botIds.length) throw new Error('Choose distinct bots from the roster.');
+  const seats = COMPETITIVE_ROSTER.filter(bot => botIds.includes(bot.id));
+  if (seats.length !== botIds.length) throw new Error('Choose distinct bots from the roster.');
   if (!Number.isSafeInteger(games) || games < 1) throw new Error('Choose a positive game count.');
   if (!Number.isSafeInteger(baseSeed)) throw new Error('Invalid competition seed.');
+  if (!MODES.includes(mode)) throw new Error('Unknown competition format.');
+  let bots;
+  try {
+    bots = await loadCompetitiveBots(seats);
+  } catch (err) {
+    // A deploy can replace a bot's chunk mid-session. Give the player the same
+    // advice as a worker that fails to start; the worker logs the cause.
+    throw new Error('Couldn’t load the bots. Reload the page and try again.', { cause: err });
+  }
 
   let completed = 0;
   let replay = null;
@@ -62,9 +77,6 @@ export function runCompetition(request, onProgress) {
     return { bots: rows, flagged, totalGames, failedGames, aborted, avgTurns, replay };
   }
 
-  if (mode !== 'round-robin' && mode !== 'single-elimination') {
-    throw new Error('Unknown competition format.');
-  }
   const tournament = {
     ...config,
     onMatchComplete: (_round, _index, match) => complete(match),

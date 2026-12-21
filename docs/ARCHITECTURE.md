@@ -195,10 +195,13 @@ Its picker and the badges in `Leaderboard` use the ordered metadata in
 `competitiveRoster.js`. The picker has no dependency on bot weights.
 
 `useCompetition` starts a worker when the player starts a run. The worker
-loads the seven playable implementations from `competitiveBots.js`.
-Each neural bot uses `makePolicyBot` with its own weights. The full registry
-in `builtInBots.js` adds the hidden bots (Example, Defensive, Expectimax, BC
-and PPO) for command-line tools.
+validates the request, then imports only the selected bots through the
+per-bot loaders in `competitiveBots.js`. Each neural bot uses `makePolicyBot`
+with its own weights of about 550 KB, so a run downloads only the nets of the
+personas it seats. Vite builds the worker as an ES module (`worker.format` in
+`vite.config.js`) so that each bot stays a separate chunk. The full registry
+in `builtInBots.js` awaits every loader at import and adds the hidden bots
+(Example, Defensive, Expectimax, BC and PPO) for command-line tools.
 
 ```
 BotCompetition → useCompetition → competitionWorker

@@ -15,6 +15,16 @@ export default defineConfig(({ command, isPreview }) => ({
     open: true,
   },
 
+  /*
+   * The competition worker imports each bot on demand, so a run downloads only
+   * the policy nets it seats (#223). Vite's default iife worker format cannot
+   * split chunks and would inline every net; useCompetition already starts the
+   * worker with { type: 'module' }.
+   */
+  worker: {
+    format: 'es',
+  },
+
   build: {
     outDir: 'dist',
     sourcemap: true,

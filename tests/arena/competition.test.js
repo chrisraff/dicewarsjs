@@ -23,7 +23,7 @@ describe('browser competition', () => {
     ['single-elimination', runSingleElimination, 'gamesPerRound', 4],
   ])(
     'matches the seeded %s runner and sends only the last replay',
-    (mode, run, count, expected) => {
+    async (mode, run, count, expected) => {
       const direct = run({ bots, baseSeed: request.baseSeed, [count]: request.games });
       const last = direct.matches?.at(-1) ?? direct.rounds.at(-1).at(-1).result;
       const replay = replayFormat.createReplay(
@@ -33,7 +33,7 @@ describe('browser competition', () => {
       replay.metadata.timestamp = expect.any(String);
 
       const progress = [];
-      const result = runCompetition({ ...request, mode }, n => progress.push(n));
+      const result = await runCompetition({ ...request, mode }, n => progress.push(n));
 
       expect(progress).toEqual(Array.from({ length: expected }, (_, i) => i + 1));
       expect(result).toEqual({
@@ -62,12 +62,12 @@ describe('browser competition', () => {
 
   it.each(['arena', 'round-robin', 'single-elimination'])(
     'reports unreliable %s standings when a bot repeatedly fails',
-    mode => {
+    async mode => {
       vi.spyOn(console, 'warn').mockImplementation(() => {});
       vi.spyOn(bots[0], 'fn').mockImplementation(() => {
         throw new Error('Bot failed');
       });
-      const result = runCompetition({ ...request, mode, games: 1 });
+      const result = await runCompetition({ ...request, mode, games: 1 });
       expect(result.flagged.map(bot => bot.name)).toEqual([bots[0].name]);
       expect(result.failedGames).toBe(0);
     }
@@ -75,7 +75,7 @@ describe('browser competition', () => {
 
   it.each(['arena', 'round-robin', 'single-elimination'])(
     'counts failed %s attempts and keeps the last successful game',
-    mode => {
+    async mode => {
       vi.spyOn(console, 'error').mockImplementation(() => {});
       const play = matchRunner.runMatch;
       vi.spyOn(matchRunner, 'runMatch')
@@ -84,7 +84,7 @@ describe('browser competition', () => {
           throw new Error('Match failed');
         });
       const progress = [];
-      const result = runCompetition({ ...request, mode }, n => progress.push(n));
+      const result = await runCompetition({ ...request, mode }, n => progress.push(n));
       expect(result.totalGames).toBe(1);
       expect(result.failedGames).toBe(mode === 'single-elimination' ? 3 : 1);
       expect(progress.at(-1)).toBe(result.totalGames + result.failedGames);
@@ -92,14 +92,14 @@ describe('browser competition', () => {
     }
   );
 
-  it('reports an aborted arena without inventing a replay', () => {
+  it('reports an aborted arena without inventing a replay', async () => {
     vi.spyOn(console, 'error').mockImplementation(() => {});
     vi.spyOn(console, 'warn').mockImplementation(() => {});
     vi.spyOn(matchRunner, 'runMatch').mockImplementation(() => {
       throw new Error('Match failed');
     });
     const progress = vi.fn();
-    const result = runCompetition({ ...request, games: 25 }, progress);
+    const result = await runCompetition({ ...request, games: 25 }, progress);
     expect(result).toMatchObject({
       aborted: true,
       totalGames: 0,
@@ -110,7 +110,7 @@ describe('browser competition', () => {
     expect(progress).toHaveBeenCalledTimes(5);
   });
 
-  it('keeps the previous replay and standings when replay creation fails', () => {
+  it('keeps the previous replay and standings when replay creation fails', async () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
     const create = replayFormat.createReplay;
     const failure = new Error('Replay failed');
@@ -119,7 +119,7 @@ describe('browser competition', () => {
       .mockImplementationOnce(() => {
         throw failure;
       });
-    const result = runCompetition(request);
+    const result = await runCompetition(request);
     expect(result.totalGames).toBe(2);
     expect(result.replay.config.seed).toBe(request.baseSeed);
     // The whole error, so the stack survives into the worker's console.
@@ -134,9 +134,9 @@ describe('browser competition', () => {
     [{ baseSeed: NaN }, /seed/],
     [{ mode: 'unknown' }, /format/],
     [{ handicap: { playerId: 0, level: 1 } }, /handicap/],
-  ])('rejects invalid competition options %j before starting', (overrides, message) => {
+  ])('rejects invalid competition options %j before starting', async (overrides, message) => {
     const progress = vi.fn();
-    expect(() => runCompetition({ ...request, ...overrides }, progress)).toThrow(message);
+    await expect(runCompetition({ ...request, ...overrides }, progress)).rejects.toThrow(message);
     expect(progress).not.toHaveBeenCalled();
   });
 });
@@ -146,7 +146,7 @@ it('posts numeric progress followed by one result, or one error for a rejected r
   const messages = [];
   vi.stubGlobal('self', { postMessage: message => messages.push(structuredClone(message)) });
   await import('../../src/arena/competitionWorker.js');
-  self.onmessage({ data: request });
+  await self.onmessage({ data: request });
   expect(messages).toEqual([
     { progress: 1 },
     { progress: 2 },
@@ -154,7 +154,7 @@ it('posts numeric progress followed by one result, or one error for a rejected r
   ]);
 
   messages.length = 0;
-  self.onmessage({ data: { ...request, games: Infinity } });
+  await self.onmessage({ data: { ...request, games: Infinity } });
   expect(messages).toEqual([{ error: expect.stringMatching(/game count/) }]);
   // Only the message crosses the boundary, so the worker logs the stack itself.
   expect(logged).toHaveBeenCalledOnce();

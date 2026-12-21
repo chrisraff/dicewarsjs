@@ -1,8 +1,8 @@
 import { runCompetition } from './competition.js';
 
-self.onmessage = ({ data }) => {
+self.onmessage = async ({ data }) => {
   try {
-    const result = runCompetition(data, progress => self.postMessage({ progress }));
+    const result = await runCompetition(data, progress => self.postMessage({ progress }));
     self.postMessage({ result });
   } catch (err) {
     console.error('[Competition] Run failed:', err);
