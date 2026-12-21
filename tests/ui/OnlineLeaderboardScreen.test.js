@@ -14,6 +14,7 @@ import { act } from 'preact/test-utils';
 import { OnlineLeaderboardScreen } from '../../src/ui/OnlineLeaderboardScreen.jsx';
 
 import recording from '../fixtures/replays/leaderboard-replay-v1.json';
+import { accessibleName, spokenWords, visibleText } from '../helpers/labelInName.js';
 
 const FIXTURE = {
   updatedAt: '2026-07-01T00:00:00Z',
@@ -61,6 +62,13 @@ function mount(props = {}) {
     render(h(OnlineLeaderboardScreen, { onViewReplay: vi.fn(), ...props }), container);
   });
   return container;
+}
+
+/** The match's Watch button is named by its visible word first (WCAG 2.5.3, #253). */
+function expectWatchLabelInName(word) {
+  const control = button(word);
+  expect(spokenWords(visibleText(control))).toBe(spokenWords(word));
+  expect(accessibleName(control)).toBe(`${word} match 1`);
 }
 
 const okJson = payload => Promise.resolve({ ok: true, json: () => Promise.resolve(payload) });
@@ -190,6 +198,8 @@ describe('OnlineLeaderboardScreen', () => {
     // Replay fetch still pending: the button goes busy and disabled.
     await vi.waitFor(() => expect(button('Loading…')).toBeTruthy());
     expect(button('Loading…').disabled).toBe(true);
+    // WCAG 2.5.3 (#253): the name starts with the visible word, busy or not.
+    expectWatchLabelInName('Loading…');
     expect(fetch).toHaveBeenCalledWith('data/replays/match-1.json', {
       signal: expect.any(AbortSignal),
     });
@@ -200,6 +210,7 @@ describe('OnlineLeaderboardScreen', () => {
       expect(onViewReplay).toHaveBeenCalledWith(replay, expect.any(HTMLButtonElement))
     );
     await vi.waitFor(() => expect(button('Watch')).toBeTruthy()); // busy label cleared
+    expectWatchLabelInName('Watch');
   });
 
   it('renders the error branch on a failed fetch, and RETRY refetches into the data branch', async () => {

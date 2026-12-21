@@ -50,29 +50,33 @@ function NotableMatches({ replays, onViewReplay }) {
         </p>
       )}
       <ol>
-        {replays.map(({ file, bots, turns, winner }, index) => (
-          <li key={file}>
-            <details>
-              <summary>
-                <span>{winner ? `${winner} wins` : `Match ${index + 1}`}</span>
-                <span>
-                  {turns} turns · {bots.length} bots <TableIcon name="chevron" />
-                </span>
-              </summary>
-              <p>{bots.join(', ')}</p>
-            </details>
-            <button
-              type="button"
-              className="tt-button tt-small"
-              aria-label={`Watch match ${index + 1}`}
-              disabled={loading != null}
-              onClick={event => watch(file, event.currentTarget)}
-            >
-              <TableIcon name="eye" />
-              {loading === file ? 'Loading…' : 'Watch'}
-            </button>
-          </li>
-        ))}
+        {replays.map(({ file, bots, turns, winner }, index) => {
+          // The name starts with the visible word, busy or not (WCAG 2.5.3, #253).
+          const action = loading === file ? 'Loading…' : 'Watch';
+          return (
+            <li key={file}>
+              <details>
+                <summary>
+                  <span>{winner ? `${winner} wins` : `Match ${index + 1}`}</span>
+                  <span>
+                    {turns} turns · {bots.length} bots <TableIcon name="chevron" />
+                  </span>
+                </summary>
+                <p>{bots.join(', ')}</p>
+              </details>
+              <button
+                type="button"
+                className="tt-button tt-small"
+                aria-label={`${action} match ${index + 1}`}
+                disabled={loading != null}
+                onClick={event => watch(file, event.currentTarget)}
+              >
+                <TableIcon name="eye" />
+                {action}
+              </button>
+            </li>
+          );
+        })}
       </ol>
     </section>
   );

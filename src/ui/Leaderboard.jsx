@@ -107,13 +107,11 @@ export function Leaderboard({ bots, flagged = [], colorBlind }) {
                   className={col.derived ? 'dw-lb-derived' : undefined}
                   aria-sort={col.key === key ? (ascending ? 'ascending' : 'descending') : undefined}
                 >
-                  <button
-                    type="button"
-                    title={col.title}
-                    aria-label={col.title}
-                    onClick={() => toggle(col.key)}
-                  >
+                  <button type="button" title={col.title} onClick={() => toggle(col.key)}>
                     {col.label}
+                    {/* The abbreviation stays first in the name, so a voice-control user
+                      can say what they see; the expansion follows it (WCAG 2.5.3, #253). */}
+                    {col.title && <span className="sr-only">, {col.title}</span>}
                     {col.key === key && <span aria-hidden="true">{ascending ? ' ▲' : ' ▼'}</span>}
                   </button>
                 </th>

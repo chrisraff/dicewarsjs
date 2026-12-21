@@ -18,7 +18,7 @@ export const RULES_SECTIONS = [
     eyebrow: 'Goal',
     heading: 'Take the whole board',
     Figure: GoalFigure,
-    body: 'Conquer every territory to win. If nobody wins by the turn limit, it’s a draw. Open All player stats from Turn order to compare Land and Stock.',
+    body: 'Conquer every territory to win. If nobody wins by the turn limit, it’s a draw. Open Turn order to compare every player’s Land and Stock.',
   },
   {
     id: 'attack',

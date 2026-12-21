@@ -15,6 +15,7 @@ import { Leaderboard } from '../../src/ui/Leaderboard.jsx';
 import { applyThemeVars, hexToRgba } from '../../src/ui/applyThemeVars.js';
 import { THEMES } from '../../src/renderer/themes.js';
 import { contrast, surface, WCAG } from '../helpers/contrast.js';
+import { accessibleName, spokenWords, visibleText } from '../helpers/labelInName.js';
 
 const sheet = readFileSync(resolve('src/ui/leaderboard.css'), 'utf8');
 let container;
@@ -29,8 +30,11 @@ function row(name) {
   return [...container.querySelectorAll('tbody tr')].find(tr => tr.textContent.includes(name));
 }
 
-/** Header label with the sort indicator stripped — the sorted column carries ▲/▼. */
-const label = th => th.textContent.replace(/[\u25B2\u25BC]/g, '').trim();
+/** Visible header label with the sort indicator stripped — the sorted column carries ▲/▼. */
+const label = th =>
+  visibleText(th)
+    .replace(/[\u25B2\u25BC]/g, '')
+    .trim();
 
 const bots = [
   { name: 'Healthy', elo: 1300, wins: 20, gamesPlayed: 40, avgPlacement: 2.1, attackWinRate: 0.55 },
@@ -255,7 +259,7 @@ describe('Leaderboard sorting', () => {
   it('opens on ELO, strongest first — the ranking the screens are for', () => {
     renderLeaderboard({ bots: sortBots });
     expect(names()).toEqual(ELO_DESC);
-    expect(header('ELO').textContent).toBe('ELO \u25BC');
+    expect(visibleText(header('ELO'))).toBe('ELO \u25BC');
   });
 
   it('reverses the rows when the sorted header is clicked, and back on the next click', () => {
@@ -263,11 +267,11 @@ describe('Leaderboard sorting', () => {
 
     act(() => header('ELO').querySelector('button').click());
     expect(names()).toEqual(ELO_ASC);
-    expect(header('ELO').textContent).toBe('ELO \u25B2');
+    expect(visibleText(header('ELO'))).toBe('ELO \u25B2');
 
     act(() => header('ELO').querySelector('button').click());
     expect(names()).toEqual(ELO_DESC);
-    expect(header('ELO').textContent).toBe('ELO \u25BC');
+    expect(visibleText(header('ELO'))).toBe('ELO \u25BC');
   });
 
   /*
@@ -280,13 +284,13 @@ describe('Leaderboard sorting', () => {
 
     act(() => header('Bot').querySelector('button').click());
     expect(names()).toEqual(BY_NAME);
-    expect(header('Bot').textContent).toBe('Bot \u25B2');
+    expect(visibleText(header('Bot'))).toBe('Bot \u25B2');
     // The indicator moves with the sort: two arrows would name two sorted columns.
-    expect(header('ELO').textContent).toBe('ELO');
+    expect(visibleText(header('ELO'))).toBe('ELO');
 
     act(() => header('Bot').querySelector('button').click());
     expect(names()).toEqual([...BY_NAME].reverse());
-    expect(header('Bot').textContent).toBe('Bot \u25BC');
+    expect(visibleText(header('Bot'))).toBe('Bot \u25BC');
   });
 
   it('uses a native sort button, keeps ranks stable and exposes the active sort', () => {
@@ -308,7 +312,23 @@ describe('Leaderboard sorting', () => {
 
     act(() => header('#').click());
     expect(names()).toEqual(ELO_DESC);
-    expect(header('#').textContent).toBe('#');
-    expect(header('ELO').textContent).toBe('ELO \u25BC');
+    expect(visibleText(header('#'))).toBe('#');
+    expect(visibleText(header('ELO'))).toBe('ELO \u25BC');
+  });
+});
+
+describe('Leaderboard sort headers: label in name (#253)', () => {
+  it('starts each sort button name with its visible abbreviation, then spells it out', () => {
+    renderLeaderboard({ bots });
+    const buttons = [...container.querySelectorAll('thead button')];
+    expect(buttons.length).toBeGreaterThan(1);
+    for (const button of buttons) {
+      const visible = spokenWords(visibleText(button));
+      expect(visible).not.toBe('');
+      expect(`| ${spokenWords(accessibleName(button))}`).toContain(`| ${visible}`);
+    }
+    const wins = buttons.find(button => label(button) === 'W');
+    expect(accessibleName(wins)).toBe('W, Wins');
+    expect(wins.title).toBe('Wins');
   });
 });

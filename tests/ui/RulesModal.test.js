@@ -161,7 +161,7 @@ describe('RulesModal', () => {
     expect(text).toMatch(/Show connections.*solid lines.*existing links.*dashed lines.*capture/);
     expect(text).toMatch(/End turn.*one die per territory.*largest connected group/);
     expect(text).toContain('Select Largest group to highlight it');
-    expect(text).toMatch(/All player stats.*Turn order.*Land and Stock/);
+    expect(text).toContain('Open Turn order to compare every player’s Land and Stock');
     expect(text).toContain('Extras wait in Stock');
     expect(text).toMatch(/Clear.*Escape.*water.*cancel your selection/);
     expect(text).toMatch(/Largest group view.*restores any preview/);

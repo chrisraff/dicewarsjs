@@ -173,8 +173,8 @@ describe('App playing-screen tab order (#211)', () => {
       'dw-area-1',
       'dw-area-3',
       'End turn',
-      'Your largest connected group, 2 territories, 2 dice at turn end',
-      'All player stats',
+      'Largest group 2 connected territories, you earn 2 dice at turn end',
+      'Turn order, Land, Stock: all player stats',
     ]);
   });
 
@@ -439,7 +439,7 @@ describe('App playing-screen tab order (#211)', () => {
       'Settings',
       'Dice Wars, return home',
       'Rules: how to play',
-      'All player stats',
+      'Turn order, Land, Stock: all player stats',
     ]);
     expect(endTurnBtn()).toBeUndefined();
     expect(areaButton(1)).toBeTruthy();

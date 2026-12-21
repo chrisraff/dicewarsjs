@@ -3,6 +3,13 @@ import { playerName } from '../store/GameStore.js';
 import { SeatBadge, seatColor, TableIcon } from './tabletopIcons.jsx';
 import { diceCount } from './spokenName.js';
 
+/**
+ * The roster's visible column headings. Its accessible name starts with them, so a
+ * voice-control user can say "click Turn order" (WCAG 2.5.3 Label in Name, #253).
+ */
+export const ROSTER_HEADINGS = ['Turn order', 'Land', 'Stock'];
+export const ROSTER_NAME = `${ROSTER_HEADINGS.join(', ')}: all player stats`;
+
 // Standard games often seat several copies of the same bot.
 export function seatLabel(names, id) {
   const name = playerName(names, id);
@@ -66,15 +73,15 @@ function TurnOrder({ game, names, current, target, colorBlind }) {
         type="button"
         className="tt-roster"
         data-many={live.length > 5 || undefined}
-        aria-label="All player stats"
+        aria-label={ROSTER_NAME}
         aria-haspopup="dialog"
         title="All player stats"
         onClick={() => dialog.current.showModal()}
       >
         <span className="tt-player tt-label" aria-hidden="true">
-          <span>Turn order</span>
-          <span>Land</span>
-          <span>Stock</span>
+          {ROSTER_HEADINGS.map(heading => (
+            <span key={heading}>{heading}</span>
+          ))}
         </span>
         {live.map(id => row(id, false))}
       </button>
@@ -137,6 +144,7 @@ export function SupplyStatus({
     game.players[human] && !game.players[human].eliminated ? game.players[human] : null;
   const count = (supply ?? game.players[current])?.largestGroup ?? 0;
   const turn = own ? 'Your turn' : `${seatLabel(names, current)}’s turn`;
+  const earner = supply ? 'you earn' : `${seatLabel(names, current)} earns`;
   return (
     <aside className="tt-sidebar" aria-label="Turn and supply" data-human={own || undefined}>
       <div className="tt-turn">
@@ -148,21 +156,26 @@ export function SupplyStatus({
           <h2 title={turn}>{turn}</h2>
         </div>
       </div>
+      {/* The visible text is the accessible name, so it holds in every layout,
+        including the compact ones whose CSS hides the label (#253). The
+        visually hidden tail adds what the old aria-label carried. */}
       <button
         className="tt-group"
         type="button"
         disabled={!onToggle}
         onClick={onToggle}
         aria-pressed={Boolean(group)}
-        aria-label={`${supply ? 'Your' : 'Current player’s'} largest connected group, ${count} ${count === 1 ? 'territory' : 'territories'}, ${diceCount(count)} at turn end`}
         title={group ? 'Return to the board' : 'Largest connected group'}
       >
         <TableIcon name="link" />
         <span>
           <span className="tt-label">
             {!own && supply ? 'Your largest group' : 'Largest group'}
-          </span>
+          </span>{' '}
           <strong>{count} connected</strong>
+          <span className="sr-only">
+            {` ${count === 1 ? 'territory' : 'territories'}, ${earner} ${diceCount(count)} at turn end`}
+          </span>
         </span>
         {onToggle && <TableIcon name="eye" />}
       </button>
