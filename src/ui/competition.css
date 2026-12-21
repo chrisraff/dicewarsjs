@@ -240,9 +240,19 @@
   .bot-setup .tt-label {
     margin-bottom: 0.4em;
   }
-  .bot-config h2,
   .bot-lineup {
     display: none;
+  }
+  /* Hide the heading visually but keep it for heading navigation (#249): the .sr-only declarations. */
+  .bot-config h2 {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    padding: 0;
+    margin: -1px;
+    overflow: hidden;
+    clip: rect(0, 0, 0, 0);
+    border: 0;
   }
   .bot-minimum {
     margin-top: 1.35em;
@@ -287,7 +297,21 @@
   }
 }
 @container hub (width >= 560px) and (height < 500px) {
+  /*
+   * Collapse the intro to the .sr-only box (#249): the h1 stays for heading navigation, and an
+   * absolutely positioned block is no flex item, so .hub-page adds no gap for it.
+   */
   .hub-intro:has(+ .bot-setup) {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    padding: 0;
+    margin: -1px;
+    overflow: hidden;
+    clip: rect(0, 0, 0, 0);
+    border: 0;
+  }
+  .hub-intro:has(+ .bot-setup) p {
     display: none;
   }
   .bot-setup {
@@ -309,9 +333,18 @@
   .bot-entry + .bot-entry {
     margin-top: 0.34em;
   }
-  .bot-lineup,
-  .bot-config h2 {
+  .bot-lineup {
     display: none;
+  }
+  .bot-config h2 {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    padding: 0;
+    margin: -1px;
+    overflow: hidden;
+    clip: rect(0, 0, 0, 0);
+    border: 0;
   }
   .bot-heading h2 {
     font-size: 1.18em;

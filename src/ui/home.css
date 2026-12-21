@@ -613,8 +613,16 @@
     gap: 0.6em;
     padding-block: 0.5em 0.75em;
   }
+  /* Hide the heading visually but keep it for heading navigation (#249): the .sr-only declarations. */
   .home-options h2 {
-    display: none;
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    padding: 0;
+    margin: -1px;
+    overflow: hidden;
+    clip: rect(0, 0, 0, 0);
+    border: 0;
   }
   .home-label {
     margin-bottom: 0;
