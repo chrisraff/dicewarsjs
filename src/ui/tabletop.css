@@ -1285,14 +1285,15 @@
     letter-spacing: 0;
   }
 }
-/*
- * Forced colours drop the fills and shadows that mark the pressed group and the
- * current player (#247). The roster row is a span, never focused, so its outline
- * cannot hide a focus ring. `forced-color-adjust: none` stops the browser painting
- * a Canvas backplate behind the label, which would hide HighlightText on Highlight.
- */
+
+/* Forced colors drop gradients and shadows but can keep background images.
+   Use Canvas behind the board, and opt highlighted controls out of browser
+   adjustments so their text stays on the Highlight fill. */
+
 @media (forced-colors: active) {
-  .dw-table .tt-group[aria-pressed='true'] {
+  /* Keep a single selection style above the lazy screens' own button styles. */
+  #app [aria-pressed='true'],
+  #app .dw-tab[aria-current] {
     forced-color-adjust: none;
     background: Highlight;
     color: HighlightText;
@@ -1308,18 +1309,7 @@
     outline: 2px solid Highlight;
     outline-offset: -2px;
   }
-}
-/*
- * Chromium keeps a `background-image` list under forced colours when it holds a
- * url(), so the sea artwork behind the board stayed dark while icons took the
- * system text colour: black on near-black in a light palette (#262). The page
- * colour replaces it, so text, icons and borders all sit on Canvas.
- */
-@media (forced-colors: active) {
-  #pixi-canvas.dw-in-play {
-    background: Canvas;
-  }
-  /* Their gradient fills are dropped, which left them see-through over the board. */
+  #pixi-canvas.dw-in-play,
   .tt-card,
   .tt-sidebar,
   .tt-dock,

@@ -110,6 +110,13 @@ class EdgePolicyNet(nn.Module):
         # Aux value head: [won_logit, placement_logit].
         self.value_head = _mlp([c.context_hidden, c.context_hidden, 2])
 
+    @classmethod
+    def from_checkpoint(cls, checkpoint: dict) -> EdgePolicyNet:
+        """Restore the exact saved architecture for inference, including older encodings."""
+        model = cls(ModelConfig(**checkpoint["config"]))
+        model.load_state_dict(checkpoint["state_dict"], strict=True)
+        return model.eval()
+
     def encode_context(
         self, nodes: torch.Tensor, players: torch.Tensor, board: torch.Tensor
     ) -> tuple[torch.Tensor, torch.Tensor]:

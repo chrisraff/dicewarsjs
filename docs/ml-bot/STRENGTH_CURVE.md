@@ -4,8 +4,7 @@
 > `scripts/ppo-strength-curve.mjs` (**`npm run ppo:curve`**), core logic in
 > `scripts/lib/strength-curve-core.mjs`, and the prerequisite `runGateSweep` extraction landed in
 > `scripts/lib/ppo-gate-core.mjs` (`ppo-gate.mjs` is now a thin CLI over it). Tier-1 hermetic
-> acceptance: `tests/scripts/strengthCurveE2E.test.js` (real games over known-strength exports —
-> the regression detector fires on the descending PPO→BC pair). **Mini acceptance PASSED
+> acceptance uses the [full regression check](#acceptance-test-three-tiers) over known-strength exports. **Mini acceptance PASSED
 > 2026-07-05** (the PERSONAS §10.7 Wave-1 precondition): `eval-001000008` of `ppo-v3-scratch`
 > graded end-to-end on the mini at default budget — Δ vs Lookahead +27.6 ± 2.2 BEAT, Δ vs PPO
 > +0.6 TIE, 3060 games, **552.1 s** (the mini timing calibration; shodan's 267.7–440.5 s never
@@ -297,10 +296,11 @@ on the mini **rsync-pulls** the eval dir (read-only on shodan — no interaction
 before each poll. A naive copy does _not_ preserve the producer's rename-ordering guarantees
 (index can arrive before the weights it references) — the missing-artifact retry rule above is
 what restores safety under any sync order; also parse `index.jsonl` line-by-line and warn-and-skip
-unparsable lines. Never run the scorer ON shodan mid-training (the SB3 learner loop is the
+unparsable lines. If a nonempty index has no readable rows, the scorer preserves existing
+grades. A clean empty index means a full rollback. Never run the scorer ON shodan mid-training (the SB3 learner loop is the
 binding rate per [D-24], and the scorer is CPU-hungry).
 
-### Proposed CLI
+### CLI
 
 ```
 node scripts/ppo-strength-curve.mjs \
@@ -328,7 +328,7 @@ Implemented as designed above; the deltas, all additive or operational:
   minutes of otherwise-synchronous game crunching, which starves signal handlers (watch mode's
   Ctrl-C) and timers until the whole sweep ends. Seed math, rotation order, tallies, and abort
   semantics are byte-identical to the pre-refactor inline loop, pinned by
-  `tests/scripts/ppoGateSweep.test.js` against a stub match runner.
+  `tests/scripts/ppoGateCore.test.js` against a stub match runner.
 - **`--max-points N`** caps a walk's new points (deferred remainder logged) — the budget escape
   hatch used for the single-checkpoint mini acceptance run.
 - **`--test-retest`** implements the test-retest calibration as a flag: re-grades the current
@@ -368,12 +368,19 @@ all fixed same-session; the determinism lens formally verified **zero methodolog
 
 ### Acceptance test (three tiers)
 
-1. **Now, hermetic (the real Phase-1 gate):** a synthetic `index.jsonl` built from existing
-   exports of _known_ relative strength (e.g. `ppoPolicyWeights.js` as an early "step",
-   `bcPolicyWeights.js` — the −3.7 anchor — as a later one, reduced budget). Assert the scorer
-   walks it, parity-checks, tallies both references, emits rows + provenance, the regression
-   detector fires on the descending pair, and a deliberately corrupted fixture yields a
-   `parity-failed` row, not a crash.
+1. **Hermetic checks.** The default test suite and CI play two full seat rotations per shipped
+   policy (36 games total). They verify grading, parity, both references, provenance, resumability
+   and the `parity-failed` row for a corrupted fixture. The core suite tests detection rules with
+   controlled paired observations. For the full statistical acceptance test, run
+
+   ```bash
+   CURVE_ACCEPTANCE=1 npx vitest run tests/scripts/strengthCurveE2E.test.js
+   ```
+
+   This grades PPO followed by BC at two consecutive steps (10 blocks of 27 games each per
+   checkpoint, 810 games total). Only this larger run asserts the known strength ordering and
+   the resulting k=2 regression alert.
+
 2. **Retroactive `ppo-conqueror` curve — feasible, via a thin adapter.** Verified on shodan
    2026-07-01: `ml/runs/ppo-conqueror/league/` retains the **full fine-tune snapshot stream —
    30 self-contained snapshots at ~100k-step cadence spanning 0→3M, with a `manifest.json`

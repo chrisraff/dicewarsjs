@@ -1,4 +1,5 @@
-import { useEffect, useRef } from 'preact/hooks';
+import { useRef } from 'preact/hooks';
+import { useEscape } from './hooks/navigation.js';
 import { useGameStore } from './hooks/useGameStore.js';
 import { TableIcon } from './tabletopIcons.jsx';
 import {
@@ -12,7 +13,7 @@ import { BOARD_HINTS_LABEL, DICE_STYLE_LABEL, ROLL_ON_RESELECT_LABEL } from './S
 
 import { TableDialog } from './TableDialog.jsx';
 
-export const RULES_SECTIONS = [
+const RULES_SECTIONS = [
   {
     id: 'goal',
     eyebrow: 'Goal',
@@ -60,20 +61,10 @@ export const RULES_SECTIONS = [
 ];
 
 export function RulesModal({ store, onClose }) {
-  const open = useGameStore(store, s => s.rulesOpen);
+  const [open] = useGameStore(store, s => [s.rulesOpen]);
   const scrollRef = useRef(null);
 
-  useEffect(() => {
-    if (!open) return;
-    // Claim Escape before the board, Settings and Quit see the same press.
-    const handleKey = event => {
-      if (event.key !== 'Escape' || event.defaultPrevented) return;
-      event.preventDefault();
-      onClose();
-    };
-    window.addEventListener('keydown', handleKey, true);
-    return () => window.removeEventListener('keydown', handleKey, true);
-  }, [open, onClose]);
+  useEscape(open && onClose, true);
 
   if (!open) return null;
 

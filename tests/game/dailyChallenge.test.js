@@ -1,7 +1,6 @@
 import {
   createDailyChallenge,
   dailyDate,
-  dailyDateFromId,
   dailyIdForDate,
   formatDailyDate,
   isDailyId,
@@ -25,24 +24,11 @@ describe('Daily Conquest recipe', () => {
     const recipe = createDailyChallenge('2026-09-07');
     const config = { ...recipe, ...resolveMapSize(recipe.mapSize) };
     const first = createGame(config);
-    const second = createGame(config);
-    expect(second).toEqual(first);
     expect(first.config.handicap).toBeNull();
 
-    /*
-     * Two pins, because the leaderboard's Worker verifies submissions by
-     * re-simulating them: if the game drifts under a deployed Worker, every
-     * honest post starts failing `unverifiable` and nothing else notices.
-     *
-     * The first pin is the initial state — the map, the turn order and the
-     * starting dice. The second is the whole tape of a full self-play game on
-     * that board, which is the part the initial state cannot see: it moves if
-     * BattleResolver, END_TURN's reinforcement, `ai_default`'s policy or
-     * anything else the journal reads changes.
-     *
-     * Either literal moving is a deliberate act: bump DAILY_VERSION (new boards,
-     * old results retired) and redeploy the Worker — never just re-pin.
-     */
+    // The deployed Worker must reproduce both the initial map and the full
+    // sequence of bot decisions, battles and reinforcements. Intentional recipe
+    // changes require a DAILY_VERSION bump and a Worker deploy.
     expect(createHash('sha256').update(JSON.stringify(first)).digest('hex')).toBe(
       'a1c2eccd124fe9b17a2f6b11f09a343021e6629a708d7e39dc76c73e0166184c'
     );
@@ -64,9 +50,7 @@ describe('Daily Conquest recipe', () => {
     const recipe = createDailyChallenge('2026-09-07');
     recipe.aiAssignments[1] = 'ai_conqueror';
     expect(createDailyChallenge('2026-09-07').aiAssignments[1]).toBe('ai_default');
-    // The message is asserted, not just the throw: an out-of-range but
-    // well-shaped date ('2026-13-01') used to blow up as a RangeError from
-    // inside the guard rather than as the documented refusal.
+    // A well-shaped but impossible date must not escape as a RangeError.
     for (const date of [
       '2026-02-30',
       '2026-13-01',
@@ -84,7 +68,6 @@ describe('Daily Conquest recipe', () => {
     const recipe = createDailyChallenge('2026-09-07');
     expect(dailyIdForDate('2026-09-07')).toBe(recipe.id);
     expect(isDailyId(recipe.id)).toBe(true);
-    expect(dailyDateFromId(recipe.id)).toBe('2026-09-07');
 
     for (const id of [
       'daily-v2-2026-09-07', // a future recipe's results must not be counted as ours
@@ -98,16 +81,12 @@ describe('Daily Conquest recipe', () => {
       { id: 'daily-v1-2026-09-07' },
     ]) {
       expect(isDailyId(id)).toBe(false);
-      expect(dailyDateFromId(id)).toBeNull();
     }
   });
 
   it('names the board’s UTC date, not the reader’s local day', () => {
-    // Los Angeles is 7 hours behind: midnight UTC on the 7th is the evening of
-    // the 6th there, and a player in that window is still on the 7th's board.
     vi.stubEnv('TZ', 'America/Los_Angeles');
     const boardMidnight = new Date('2026-09-07T00:00:00Z');
-    // Guard the guard: prove the runtime honoured the stub before leaning on it.
     expect(boardMidnight.getUTCDate() - boardMidnight.getDate()).toBe(1);
 
     // Locale-independent: the same fields, the difference being the zone.

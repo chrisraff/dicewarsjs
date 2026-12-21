@@ -21,9 +21,7 @@ const TILES = [
 ].map(([column, row]) => {
   const left = (column - 0.5) * CELL_WIDTH;
   const top = (row - 0.5) * CELL_HEIGHT;
-  return HEX_VERTEX_X.slice(0, -1)
-    .map((x, i) => `${left + x},${top + HEX_VERTEX_Y[i]}`)
-    .join(' ');
+  return HEX_VERTEX_X.map((x, i) => `${left + x},${top + HEX_VERTEX_Y[i]}`).join(' ');
 });
 const TILE_COUNT = { small: 4, medium: 9, large: 15 };
 const PALETTE = ['#b197fc', '#a895ff', '#fda78f', '#ffd86f', '#6cd6c5', '#ffd86f', '#b197fc'];

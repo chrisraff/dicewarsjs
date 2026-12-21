@@ -30,19 +30,15 @@ import { TopNav } from './menuChrome.jsx';
 // Keep the competition UI off the home screen. The bot implementations and
 // their policy weights load only when the player starts a worker (#51).
 // A failed chunk import is cached. ErrorBoundary offers a reload for that case.
-const ArenaScreen = lazy(() => import('./ArenaScreen.jsx').then(m => ({ default: m.ArenaScreen })));
-const TournamentScreen = lazy(() =>
-  import('./TournamentScreen.jsx').then(m => ({ default: m.TournamentScreen }))
-);
-
+const BotCompetition = lazy(() => import('./BotCompetition.jsx'));
 const HUBS = {
-  arena: ArenaScreen,
-  tournament: TournamentScreen,
+  arena: BotCompetition,
+  tournament: BotCompetition,
   onlineLeaderboard: OnlineLeaderboardScreen,
 };
 
 /** Mode-rail / footer-row tab id → GameController navigation method. */
-export const NAV_METHODS = {
+const NAV_METHODS = {
   title: 'goToTitle',
   arena: 'goToArena',
   tournament: 'goToTournament',
@@ -93,24 +89,16 @@ function BotHub({ active, watching, prefs, settings, onNavigate, controller }) {
       </header>
       <ErrorBoundary key={active}>
         <Suspense fallback={<ScreenLoading />}>
-          <Screen onViewReplay={watch} colorBlind={prefs?.colorBlindMode} />
+          <Screen screen={active} onViewReplay={watch} colorBlind={prefs?.colorBlindMode} />
         </Suspense>
       </ErrorBoundary>
     </div>
   );
 }
 
-/**
- * @param {Object} props
- * @param {Object} props.store - GameStore instance
- * @param {Object} props.controller - GameController instance
- */
 export function App({ store, controller, preferencesManager, boardRef, rollRef }) {
-  const screen = useGameStore(store, s => s.screen);
-  const error = useGameStore(store, s => s.error);
-  const currentReplay = useGameStore(store, s => s.currentReplay);
-  const replayOrigin = useGameStore(store, s => s.replayOrigin);
-  const prefs = useGameStore(store, s => s.preferences);
+  const [screen, error, prefs] = useGameStore(store, s => [s.screen, s.error, s.preferences]);
+  const [currentReplay, replayOrigin] = useGameStore(store, s => [s.currentReplay, s.replayOrigin]);
 
   if (screen === 'replay' && !currentReplay) {
     controller.goToTitle();
@@ -123,7 +111,6 @@ export function App({ store, controller, preferencesManager, boardRef, rollRef }
     </ErrorBoundary>
   ) : null;
 
-  const openRules = () => controller.openRules();
   const navigate = id => controller[NAV_METHODS[id]]();
   const watching = screen === 'replay';
   const hub = watching ? replayOrigin : screen;
@@ -135,10 +122,10 @@ export function App({ store, controller, preferencesManager, boardRef, rollRef }
           store={store}
           error={error}
           settings={settings}
-          onStart={config => controller.startNewGame(config)}
-          onDaily={date => controller.startDailyGame(date)}
+          onStart={controller.startNewGame}
+          onDaily={controller.startDailyGame}
           onNavigate={navigate}
-          onRules={openRules}
+          onRules={controller.openRules}
         />
       );
     }
@@ -152,9 +139,8 @@ export function App({ store, controller, preferencesManager, boardRef, rollRef }
           settings={settings}
           boardRef={boardRef}
           colorBlind={prefs?.colorBlindMode}
-          onStateChange={state => controller.updateReplayBoard(state)}
-          onBack={() => controller.goBackFromReplay()}
-          overlay={true}
+          onStateChange={controller.updateReplayBoard}
+          onBack={controller.goBackFromReplay}
         />
       );
     }
@@ -165,9 +151,9 @@ export function App({ store, controller, preferencesManager, boardRef, rollRef }
           store={store}
           settings={settings}
           boardRef={boardRef}
-          onAccept={() => controller.acceptMap()}
-          onReject={() => controller.rejectMap()}
-          onBack={() => controller.goToTitle()}
+          onAccept={controller.acceptMap}
+          onReject={controller.rejectMap}
+          onBack={controller.goToTitle}
         />
       );
     }
@@ -178,14 +164,12 @@ export function App({ store, controller, preferencesManager, boardRef, rollRef }
           <div className="tt-corner-settings">{settings}</div>
           <GameOverScreen
             store={store}
-            onTitle={() => controller.goToTitle()}
-            onHistory={currentReplay ? () => controller.viewGameReplay() : undefined}
-            onSpectate={() => controller.startSpectate()}
-            onRules={openRules}
-            onRetry={() => controller.retryGame()}
-            /* Returns the SubmissionResult or throws; the screen shows the
-               rank on success and the error's own message on failure. */
-            onSubmitScore={name => controller.submitDailyScore(name)}
+            onTitle={controller.goToTitle}
+            onHistory={currentReplay && controller.viewGameReplay}
+            onSpectate={controller.startSpectate}
+            onRules={controller.openRules}
+            onRetry={controller.retryGame}
+            onSubmitScore={controller.submitDailyScore}
           />
         </div>
       );
@@ -203,9 +187,9 @@ export function App({ store, controller, preferencesManager, boardRef, rollRef }
         />
         <QuitConfirm
           store={store}
-          onOpen={() => controller.openQuitConfirm()}
-          onCancel={() => controller.closeQuitConfirm()}
-          onConfirm={() => controller.goToTitle()}
+          onOpen={controller.openQuitConfirm}
+          onCancel={controller.closeQuitConfirm}
+          onConfirm={controller.goToTitle}
         />
       </div>
     );
@@ -214,7 +198,7 @@ export function App({ store, controller, preferencesManager, boardRef, rollRef }
   return (
     <>
       <ErrorBoundary>
-        <RulesModal store={store} onClose={() => controller.closeRules()} />
+        <RulesModal store={store} onClose={controller.closeRules} />
       </ErrorBoundary>
       <ErrorBoundary>
         <ScreenReaderAnnouncer store={store} />

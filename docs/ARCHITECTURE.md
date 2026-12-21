@@ -1,43 +1,24 @@
 # DiceWarsJS architecture
 
-This document describes how the codebase is organized and how data flows through the system.
+The browser entry point is [src/main.jsx](../src/main.jsx). The headless engine and arena also run in Node. For a debuggable production build, run `npm run build -- --sourcemap`. The default build omits source maps.
 
-## Module layers
+```text
+Human input → GameController → engine.applyAction → new game state
+                  ↓
+              GameStore → Preact screens and PixiJS board
 
-```
-┌─────────────────────────────────────────────┐
-│  UI (Preact)          Renderer (PixiJS)     │  What the player sees
-│  src/ui/              src/renderer/          │
-├─────────────────────────────────────────────┤
-│  GameStore (Observable)                      │  Shared state
-│  src/store/GameStore.js                      │
-├─────────────────────────────────────────────┤
-│  GameController (Orchestrator)               │  Game loop & input
-│  src/controller/GameController.js            │
-├─────────────────────────────────────────────┤
-│  Game Engine (Pure Logic)                    │  No DOM, no rendering
-│  src/engine/                                 │
-├─────────────────────────────────────────────┤
-│  Arena System (Bot SDK)                      │  Bot execution & tournaments
-│  src/arena/                                  │
-└─────────────────────────────────────────────┘
+Arena / tournament → runMatch → engine.applyAction
 ```
 
 ## Directory guide
 
-| Directory         | Purpose                                                                                                                                                                                                                                                                                                                                                                                                         |
-| ----------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `src/engine/`     | Pure game logic: state management, map generation, battle resolution, turn management. No DOM dependencies, so it runs in Node.js and the browser.                                                                                                                                                                                                                                                              |
-| `src/renderer/`   | PixiJS draws the coast, batched land, hints, focus, selections, connection lines, dice and battle animation. The renderer reads the board and never mutates game state.                                                                                                                                                                                                                                         |
-| `src/ui/`         | Preact components: title screen, game HUD, arena screen, tournament screen, replay viewer, leaderboard, `RulesModal` (the how-to-play card, store-driven like `QuitConfirm` and mounted outside the screen switch so it opens over any screen), and `BoardFocus` (the board's DOM focus target — one hidden button per live territory, whose names carry the board's state on the human's turn (#211 item 10)). |
-| `src/store/`      | Observable GameStore with pub/sub. Shared by controller, renderer, and UI.                                                                                                                                                                                                                                                                                                                                      |
-| `src/controller/` | GameController orchestrates the game loop (title -> map preview -> playing -> game over), handles human input, and drives AI turns. It also owns the board hints: one seam (`refreshCandidateHighlights`) derives the outlined territories from the engine's `getValidMoves` and publishes them as `store.candidateAreas`.                                                                                      |
-| `src/arena/`      | Bot SDK: bot validation, sandboxed execution, match running, ELO ratings, tournament formats, replay serialization.                                                                                                                                                                                                                                                                                             |
-| `src/ai/`         | Built-in AI strategies (example, default, defensive, adaptive, Strategist, Lookahead) using the legacy game object interface. Adapted for the arena via `legacyBotAdapter.js`.                                                                                                                                                                                                                                  |
-| `src/audio/`      | Web Audio API sound manager with lazy loading.                                                                                                                                                                                                                                                                                                                                                                  |
-| `src/utils/`      | Game configuration: map-size presets surfaced in the title screen, resolved to engine dimensions by the controller (`resolveMapSize`).                                                                                                                                                                                                                                                                          |
+- `src/engine/` owns seeded maps, legal moves, battles, turns and immutable state transitions. Use `getValidMoves` to enumerate choices and `isValidAttack` to check a single pair.
+- `src/controller/` runs the browser game loop and handles keyboard and pointer input. `src/store/` shares observable state and persists preferences. `src/game/` holds attack previews, Daily Conquest and replay verification.
+- `src/ui/` renders Preact screens and the accessible board controls. `src/renderer/` draws the board and animates rolls with PixiJS. `src/audio/` plays sounds through a lazy Web Audio context.
+- `src/ai/` holds the [built-in opponents](ai/DEVELOPER_GUIDE.md). `src/arena/` adapts bots, runs matches and tournaments, and handles ratings, recordings and training observations.
+- `src/utils/` maps setup choices to engine configuration.
 
-## Data flow: playing a game
+## Playing a game
 
 ### Setting up a game
 
@@ -46,7 +27,10 @@ This document describes how the codebase is organized and how data flows through
 Closing it discards the draft. Preview map and AI vs AI call
 `GameController.startNewGame`, which remembers the choices for Back. The
 Daily Conquest tile opens a separate dialog with today's status and starts
-the fixed challenge through `startDailyGame`.
+the fixed challenge through `startDailyGame`. The controller loads seats
+concurrently, keeping names and any fallback warnings in seat order.
+`useGameStore` compares a fixed tuple of selected values so hover and
+focus changes leave unrelated components alone.
 
 The title uses its own artwork. `main.jsx` hides the canvas and detaches
 Pixi's draw callback there, letting any remaining animation callbacks finish.
@@ -109,10 +93,11 @@ the human seat or the opening bot using the generated board's players and
 turn order. The in-game logo opens `QuitConfirm`, which keeps the current
 selection on cancellation. The playing screen takes over
 with separate map and dice slots in `src/ui/tabletop.css`.
-`GameRenderer` observes those boxes,
-fits the occupied board bounds and reverses those transforms for input.
-The renderer checks visible dice before the hex under them. A separate land
-render group keeps static geometry out of updates to hints and dice.
+`GameRenderer` observes those boxes. `boardGeometry.js` builds contours, fits
+the occupied board and maps pointer locations back to cells. Hit testing
+checks visible dice first. Static land is separate from hints and pieces.
+Ordinary moves redraw only changed stacks. `setPreferences` applies visual
+settings and `effects.js` owns short-lived ticker effects.
 
 `DiceRenderer` resolves the stored `diceDisplayMode` value `'dice'` (Auto,
 see `DICE_STYLES` in `PreferencesManager.js`) for the whole board.
@@ -154,13 +139,16 @@ GameController advances to AI turn
   → Renderer animates battles
 ```
 
-### Reinforcement (automatic at end of turn)
+Both the arena and the game use `engine/legacyView.js` for the older bot interface.
+`ai/searchBoard.js` supplies the capture and income calculations shared by the search
+bots and observation encoder. See the [move contracts](ai/DEVELOPER_GUIDE.md#move-contracts).
+
+### Reinforcement at the end of a turn
 
 ```
 applyAction({ type: 'END_TURN' })
-  → calculateReinforcements(state, playerId)
-    → findLargestConnectedGroup() (this determines the count)
-  → distributeReinforcements() (placed randomly on eligible territories)
+  → read the ending player's largestGroup, updated on capture
+  → distributeReinforcements() places available dice using the game RNG
   → advance to next player
 ```
 
@@ -194,14 +182,13 @@ scrolls independently. Arena and Tournament load `BotCompetition` on demand.
 Its picker and the badges in `Leaderboard` use the ordered metadata in
 `competitiveRoster.js`. The picker has no dependency on bot weights.
 
-`useCompetition` starts a worker when the player starts a run. The worker
-validates the request, then imports only the selected bots through the
-per-bot loaders in `competitiveBots.js`. Each neural bot uses `makePolicyBot`
-with its own weights of about 550 KB, so a run downloads only the nets of the
-personas it seats. Vite builds the worker as an ES module (`worker.format` in
-`vite.config.js`) so that each bot stays a separate chunk. The full registry
-in `builtInBots.js` awaits every loader at import and adds the hidden bots
-(Example, Defensive, Expectimax, BC and PPO) for command-line tools.
+`useCompetition` starts a worker when the player starts a run. The ES module worker
+validates each request before loading the selected bots from `competitiveBots.js`.
+Vite keeps the three models in separate chunks. The worker fetches
+the shared decoder alongside the selected models. The game uses the same URLs,
+so the browser can cache them across modes.
+The Node registry in `builtInBots.js` awaits all twelve bots at import, including Example,
+Defensive, Expectimax, BC and PPO.
 
 ```
 BotCompetition → useCompetition → competitionWorker
@@ -211,8 +198,8 @@ BotCompetition → useCompetition → competitionWorker
   → the worker reports progress, then sends standings and the last available replay
 ```
 
-Browser runs set `retainMatches: false` so previous games' histories and boards
-can be released. The headless runners keep their existing default of returning
+Browser runs keep compact actions for the last replay. They set
+`recordHistory: false` and `retainMatches: false` to release earlier boards. The headless runners keep their existing default of returning
 every match. Stop and navigation terminate an active worker. Messages from a
 superseded run cannot replace the current result.
 
@@ -242,15 +229,12 @@ checks the board and player data and replays the moves through the engine.
 Invalid links show a message on the title screen. Leaving a linked replay
 removes its fragment and returns home. This path never submits a Daily score.
 
-## Key design decisions
+## Training data
 
-- **Engine is pure**: No DOM, no rendering, no side effects. All state transitions go through `applyAction()`, which returns a new state object.
-- **Deterministic**: Games are seeded. The same seed produces the same map and the same RNG sequence, which is what makes replays possible.
-- **Bot sandboxing**: Bots receive a frozen `BotState` with only observable information. They cannot access or mutate the engine state directly.
-- **Store as bridge**: GameStore is the single source of truth between the controller (which mutates state) and the renderer/UI (which reads state).
+With `recordTrajectory`, the match runner retains actions and terminal labels. It builds full observations only for an `onStep` consumer or during trajectory replay. Self-play can disable history copies with `recordHistory: false` and an explicit seed. See the [training pipeline](ml-bot/) for encoding and compatibility rules.
 
-## For more detail
+## Further reading
 
-- [Modernization Roadmap](MODERNIZATION_ROADMAP.md): project history and phase-by-phase plan
-- [Bot Guide](BOT_GUIDE.md): how to write a bot
-- [Game Rules](GAME_RULES.md): how the game works
+- [Bot Guide](BOT_GUIDE.md)
+- [Game Rules](GAME_RULES.md)
+- [Completed modernization and archived design notes](https://github.com/bigintersmind/dicewarsjs/tree/5e5a70d8ff0fcb2234454b55b37c9b1025729488/docs)

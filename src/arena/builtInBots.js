@@ -1,15 +1,4 @@
-/**
- * Full built-in registry for the CLI, online tournament and ML eval harness.
- * The browser worker loads only the bots a run seats from competitiveBots.js,
- * which skips the internal PPO baseline and the hidden heuristics. Keep both
- * exports on the same entries.
- *
- * Node only: the top-level await below binds every playable bot before any
- * importer runs, so the command-line tools keep a synchronous registry.
- *
- * @module arena/builtInBots
- */
-
+// Eager imports are for the CLI and training only.
 import { ai_example } from '../ai/ai_example.js';
 import { ai_defensive } from '../ai/ai_defensive.js';
 import { ai_expectimax } from '../ai/ai_expectimax.js';

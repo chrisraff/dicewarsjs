@@ -26,7 +26,7 @@ return null;
 
 - Return `{ from, to }` to attack: `from` is your territory ID, `to` is the enemy's
 - Return `null` to end your turn
-- Your function is called repeatedly until you return `null` or make an invalid move
+- The engine calls your function again after each successful or failed battle unless the game ends
 
 ## How to test your bot
 
@@ -36,7 +36,7 @@ Write your bot as a file (see the [`bots/`](../bots/) examples) and test it from
 npm run new-bot -- my                # scaffold bots/my-bot.js from a template
 npm run validate-bot -- bots/my-bot.js   # check syntax + runtime
 npm run benchmark-bot -- bots/my-bot.js  # win rate, ELO, placement
-npm run arena                        # run all built-in bots head-to-head
+npm run arena                        # free-for-all with the seven competitive bots
 ```
 
 The in-game **Arena** and **Tournament** screens let you watch the built-in bots compete. To see your own bot ranked against them, submit it via GitHub (see [Submitting your bot](#submitting-your-bot)). It then competes in the daily online tournament.
@@ -100,7 +100,7 @@ Each player in `players`:
    exactly. A bot that calls `Math.random` (or any other outside entropy: `Date.now`,
    `performance.now`, ...) breaks that guarantee.
 
-Invalid moves end your turn immediately. Throwing an exception also ends your turn.
+The arena ends a turn after three consecutive invalid decisions or 100 decisions in total. A legal attack resets the invalid counter. Throwing an exception ends your turn immediately.
 
 ## Game mechanics recap
 
@@ -157,32 +157,11 @@ See the [`bots/`](../bots/) directory for complete examples at different complex
 
 ## Submitting your bot
 
-### Community arena (recommended)
+Follow the [community submission guide](../community-bots/README.md#submit-your-bot)
+to add your script and registry entry, run validation and open a pull request.
+After review and merge, active bots compete in the [daily tournament](https://dicewars.cc/).
+To play against one, choose **Custom**, select it from **Community** for one
+or more seats, then choose **Apply**. The game and tournament use the same `BotState`.
 
-Submit your bot to the online arena where it competes in daily automated tournaments with ELO rankings:
-
-1. Fork the repo and create a directory: `community-bots/<your-github-username>/`
-2. Add your bot file (e.g., `my-bot.js`), using the same bare function body format as the examples in `bots/`
-3. Add a `my-bot.meta.json` with `name`, `author`, and `description` fields
-4. Register it in `community-bots/registry.json` (see [CONTRIBUTING.md](../CONTRIBUTING.md) for the full format)
-5. Open a PR; CI validates your bot automatically
-
-> **Trust boundary:** PR validation deliberately runs your bot in an _unprivileged_ CI job
-> (read-only token, no secrets), and the job that posts the results comment never executes PR
-> code. The validation comment is informational; bot code is only trusted after a maintainer
-> reviews and merges the PR, which is what admits it into the daily tournament and the in-game
-> roster.
-
-Your bot will be included in the daily tournament once merged. Check the live leaderboard on the [game site](https://dicewars.cc/).
-
-Once merged, your bot is also **playable in-game**: on the title screen, choose
-the **Custom** difficulty to open the **Custom game** bot picker, pick it from
-the **Community** group for any opponent seat (duplicates allowed), then choose
-**Apply**. It runs
-through the exact same `BotState` it sees in the arena, so its in-game
-behavior matches its tournament behavior.
-
-### Other ways
-
-- **Issue**: Open an issue using the [Bot Submission](https://github.com/bigintersmind/dicewarsjs/issues/new?template=bot_submission.md) template
-- **Pull Request**: Add your bot file to the `bots/` directory and open a PR
+To discuss an idea first, open a [Bot Submission issue](https://github.com/bigintersmind/dicewarsjs/issues/new?template=bot_submission.md).
+For a standalone example, open a pull request under [bots/](../bots/).

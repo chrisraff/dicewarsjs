@@ -1,44 +1,13 @@
-import { GAME_PHASES, getValidMoves } from '../engine/index.js';
+import { GAME_PHASES, isValidAttack } from '../engine/index.js';
 import { attackOdds } from './attackOdds.js';
 
-// Start at the lowest id in each component. A single spanning tree keeps the
-// lines stable between the group view and previews, even when there are cycles.
-function friendlyGroups(areas, playerId) {
-  const remaining = new Set();
-  for (let id = 1; id < areas.length; id++) {
-    if (areas[id].size > 0 && areas[id].owner === playerId) remaining.add(id);
-  }
-
-  const groups = [];
-  for (const root of remaining) {
-    remaining.delete(root);
-    const ids = [root];
-    const links = [];
-    for (const id of ids) {
-      for (const next of areas[id].neighborAreaIds) {
-        if (!remaining.delete(next)) continue;
-        ids.push(next);
-        links.push([id, next]);
-      }
-    }
-    groups.push({ ids, links });
-  }
-  return groups;
-}
-
-/** Ties go to the group with the lowest territory id. */
-export function getLargestGroup(areas, playerId) {
-  let largest = { ids: [], links: [] };
-  for (const group of friendlyGroups(areas, playerId)) {
-    if (group.ids.length > largest.ids.length) largest = group;
-  }
-  return largest;
-}
+import { friendlyGroups } from '../engine/TurnManager.js';
+export { getLargestGroup } from '../engine/TurnManager.js';
 
 /** Preview a legal attack without simulating a battle or consuming the game's RNG. */
 export function getAttackPreview(gameState, from, to) {
   if (!gameState || gameState.phase === GAME_PHASES.GAME_OVER || !from || !to) return null;
-  if (!getValidMoves(gameState).some(move => move.from === from && move.to === to)) return null;
+  if (!isValidAttack(gameState, from, to)) return null;
 
   const { areas, config } = gameState;
   const { owner: attacker, dice: attackerDice } = areas[from];

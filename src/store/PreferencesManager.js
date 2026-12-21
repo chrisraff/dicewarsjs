@@ -1,12 +1,3 @@
-/**
- * Preferences Manager
- *
- * Persists user preferences to localStorage and provides
- * reactive subscriptions for preference changes.
- *
- * @module store/PreferencesManager
- */
-
 const STORAGE_KEY = 'dicewars_prefs';
 
 // Keep the existing saved values for the automatic view and plain counts.
@@ -25,13 +16,6 @@ export const DEFAULTS = {
   animationSpeed: 1,
   reducedMotion: 'system', // 'system' | 'on' | 'off'
   muted: false,
-  /*
-   * Board hints: outline the territories that can attack right now, and the
-   * enemies the selected one can reach. On by default — early playtesters
-   * reported the rules were not self-apparent — and turned off from the
-   * settings panel. (Carved out of the Coach prototype, #196; the text hint
-   * strip stays parked there.)
-   */
   boardHints: 'on', // 'on' | 'off'
   // Applies only to attack previews. Inspecting the largest group always shows its links.
   showConnections: 'on', // 'on' | 'off'
@@ -41,22 +25,23 @@ export const DEFAULTS = {
 const isOnOff = value => value === 'on' || value === 'off';
 
 const VALIDATORS = {
-  theme: v => typeof v === 'string' && ['dark', 'light'].includes(v),
+  theme: v => v === 'dark' || v === 'light',
   colorBlindMode: v => typeof v === 'boolean',
   diceDisplayMode: v => Object.values(DICE_STYLES).includes(v),
   animationSpeed: v => typeof v === 'number' && v > 0 && v <= 10,
-  reducedMotion: v => typeof v === 'string' && ['system', 'on', 'off'].includes(v),
+  reducedMotion: v => v === 'system' || isOnOff(v),
   muted: v => typeof v === 'boolean',
   boardHints: isOnOff,
   showConnections: isOnOff,
   rollOnReselect: isOnOff,
 };
 
-/**
- * Create a preferences manager.
- *
- * @returns {{ get, set, getAll, subscribe, effectiveReducedMotion, destroy }}
- */
+function isKnown(key) {
+  if (Object.hasOwn(DEFAULTS, key)) return true;
+  console.warn(`[PreferencesManager] Unknown preference key: "${key}"`);
+  return false;
+}
+
 export function createPreferencesManager() {
   let prefs = { ...DEFAULTS };
   const listeners = new Set();
@@ -68,9 +53,7 @@ export function createPreferencesManager() {
       const parsed = JSON.parse(stored);
       // Only merge known keys with valid values to avoid stale/invalid data
       for (const key of Object.keys(DEFAULTS)) {
-        if (key in parsed && (!VALIDATORS[key] || VALIDATORS[key](parsed[key]))) {
-          prefs[key] = parsed[key];
-        }
+        if (VALIDATORS[key](parsed[key])) prefs[key] = parsed[key];
       }
     }
   } catch (err) {
@@ -94,14 +77,6 @@ export function createPreferencesManager() {
     notify();
   }
 
-  function save() {
-    try {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(prefs));
-    } catch (err) {
-      console.warn('[PreferencesManager] Failed to save preferences:', err);
-    }
-  }
-
   function notify() {
     for (const fn of listeners) {
       try {
@@ -112,55 +87,37 @@ export function createPreferencesManager() {
     }
   }
 
-  function get(key) {
-    if (!(key in DEFAULTS)) {
-      console.warn(`[PreferencesManager] Unknown preference key: "${key}"`);
-      return undefined;
-    }
-    return prefs[key];
-  }
-
   function set(key, value) {
-    if (!(key in DEFAULTS)) {
-      console.warn(`[PreferencesManager] Unknown preference key: "${key}"`);
-      return false;
-    }
-    if (VALIDATORS[key] && !VALIDATORS[key](value)) {
+    if (!isKnown(key)) return false;
+    if (!VALIDATORS[key](value)) {
       console.warn(`[PreferencesManager] Invalid value for "${key}":`, value);
       return false;
     }
     if (prefs[key] === value) return true;
     prefs = { ...prefs, [key]: value };
-    save();
+    try {
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(prefs));
+    } catch (err) {
+      console.warn('[PreferencesManager] Failed to save preferences:', err);
+    }
     notify();
     return true;
   }
 
-  function getAll() {
-    return { ...prefs };
-  }
-
-  function subscribe(listener) {
-    listeners.add(listener);
-    return () => listeners.delete(listener);
-  }
-
-  /**
-   * Resolve the effective reduced-motion setting.
-   * 'system' defers to the OS preference; 'on'/'off' are explicit overrides.
-   */
-  function effectiveReducedMotion() {
-    if (prefs.reducedMotion === 'on') return true;
-    if (prefs.reducedMotion === 'off') return false;
-    return systemReducedMotion;
-  }
-
-  function destroy() {
-    if (motionQuery) {
-      motionQuery.removeEventListener('change', handleMotionChange);
-    }
-    listeners.clear();
-  }
-
-  return { get, set, getAll, subscribe, effectiveReducedMotion, destroy };
+  return {
+    get: key => (isKnown(key) ? prefs[key] : undefined),
+    getAll: () => ({ ...prefs }),
+    set,
+    subscribe(listener) {
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    },
+    effectiveReducedMotion() {
+      return prefs.reducedMotion === 'system' ? systemReducedMotion : prefs.reducedMotion === 'on';
+    },
+    destroy() {
+      motionQuery?.removeEventListener('change', handleMotionChange);
+      listeners.clear();
+    },
+  };
 }

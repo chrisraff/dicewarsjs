@@ -13,30 +13,7 @@ from pathlib import Path
 
 import numpy as np
 
-# Feature widths are part of the encoding contract — keep these at the real
-# widths so the model code paths are identical to production; only A and P shrink.
-# v2 (ml-bot Phase-3, D-18): node 5→8 (+neighbourhood feats), edge 4→7 (+consequence
-# feats); isStop stays column 3. v3 (D-31, append-only): node 8→13, player 6→7,
-# board 5→7, edge 7→10. Mirror src/arena/encodeObservation.js.
-NODE_FEATURES = [
-    "present", "diceNorm", "isMine", "isEnemy", "isBorder",
-    "enemyNbrDiceMaxNorm", "enemyNbrFrac", "degreeNorm",
-    "ownerTerrFrac", "ownerIncomeFrac", "ownerDiceFrac",
-    "cutValueNorm", "myGainIfCapturedNorm",
-]
-PLAYER_FEATURES = [
-    "isMe", "eliminated", "territoriesFrac", "diceFrac", "connectedFrac", "stockNorm",
-    "turnsUntilActsNorm",
-]
-BOARD_FEATURES = [
-    "myDiceShare", "activeFrac", "phaseEarly", "phaseMid", "phaseLate",
-    "myStockNorm", "turnClockNorm",
-]
-EDGE_FEATURES = [
-    "winProb", "atkNorm", "defNorm", "isStop",
-    "tgtRetakeThreatNorm", "srcVacateThreatNorm", "tgtEnemyNbrFrac",
-    "eliminatesDefender", "defIncomeDeltaNorm", "myIncomeDeltaNorm",
-]
+from dicewars_ppo.constants import BOARD_FEATURES, EDGE_FEATURES, NODE_FEATURES, PLAYER_FEATURES
 
 
 def make_step(
@@ -183,3 +160,42 @@ def default_corpus(out_dir: str | Path, max_areas: int = 6, player_count: int = 
             )
         )
     return write_corpus(out_dir, steps)
+
+
+def wire_config(**overrides):
+    """A small actor with the live observation widths. Lean tests don't need torch."""
+    from dicewars_bc.model import ModelConfig
+    from dicewars_ppo.constants import BOARD_W, EDGE_W, NODE_W, PLAYER_W
+
+    dims = dict(
+        max_areas=32, player_count=7,
+        node_features=NODE_W, player_features=PLAYER_W,
+        board_features=BOARD_W, edge_features=EDGE_W,
+        node_hidden=16, player_hidden=8, context_hidden=24, edge_hidden=16,
+    )
+    return ModelConfig(**(dims | overrides))
+
+
+def callback_model(step=0):
+    """Real actor exports without starting the SB3 rollout loop."""
+    from types import SimpleNamespace
+
+    from dicewars_bc.model import EdgePolicyNet
+
+    return SimpleNamespace(
+        policy=SimpleNamespace(bc_net=EdgePolicyNet(wire_config())), num_timesteps=step
+    )
+
+
+def write_actor(path):
+    """Give warm-start tests an unambiguous marker distinct from any random init."""
+    import torch
+
+    from dicewars_ppo.policy import repack_to_bc_checkpoint
+
+    policy = callback_model().policy
+    with torch.no_grad():
+        for parameter in policy.bc_net.parameters():
+            parameter.fill_(0.125)
+    torch.save(repack_to_bc_checkpoint(policy), path)
+    return path

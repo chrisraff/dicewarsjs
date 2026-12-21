@@ -21,6 +21,18 @@ Entry template:
 
 ---
 
+## 2026-12-20 — Runtime and evaluation cleanup
+
+**Phase** Maintenance · **Who** Codex
+
+Shared model loaders, sized live inference to the board, and removed repeated history
+copies and encoding work. Rechecked seeded decisions, corpus bytes and the 810-game
+acceptance run. The Lookahead report label now points to #133. ONNX export rejects
+non-finite results before replacing a model. See DECISIONS and RESULTS. CPU training
+and resume smoke tests only. No weight swap or persona gate decision.
+
+---
+
 ## 2026-07-10 (later) — #157 ladder honesty: fresh-seed matrix measured, picker copy shipped with one crown per persona
 
 **Phase:** persona program close-out (§10.5, the last deferred item) · **Who:** Claude (measurement + copy); Ivan (rung-signal decision)

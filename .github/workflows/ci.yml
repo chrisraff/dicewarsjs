@@ -40,26 +40,11 @@ jobs:
       - name: Build
         run: npm run build
 
-      - name: Test with coverage
+      - name: Test with coverage and PPO socket smokes
         run: npm run test:coverage
 
       - name: Run benchmarks
         run: npm run test:benchmark
-
-      # PPO env-server transport smokes (ml-bot Phase 3). Each forks the Node env-server
-      # + a live socket — pure Node, no Python/torch — so they belong here (the Python
-      # `ML CI` job has no `node`). Fast + deterministic; bash errexit fails the step on
-      # the first non-zero exit. booking-smoke guards the B2 "book before the zero-decision
-      # wire gate" reordering, which no vitest test covers (the book is internal Node state).
-      # shaped-smoke runs the real main() under --reward-shaping=1 (bite G / issue #84): the
-      # hermetic vitest test pins the extracted makeShapedEmission glue, but only this live run
-      # exercises main()'s WIRING of it (per-episode reset(), the shaped-tail emission) in CI.
-      - name: PPO env-server smoke checks
-        run: |
-          npm run ppo:env-smoke
-          npm run ppo:disconnect-smoke
-          npm run ppo:booking-smoke
-          npm run ppo:shaped-smoke
 
       - name: Upload coverage artifact
         uses: actions/upload-artifact@v7

@@ -33,6 +33,7 @@ from typing import Any
 import numpy as np
 import torch
 
+from .checkpoint_io import fsync_file, write_text_atomic
 from .constants import ENCODING_VERSION
 
 # Bump if the on-disk resume layout (latest.json schema / the sidecar set) changes incompatibly, so
@@ -84,15 +85,6 @@ class ResumeCheckpointError(RuntimeError):
 # vanished state dir / EMFILE) — they are different-severity conditions and each warns on its own.
 _DIR_FSYNC_WARNED = False
 _DIR_OPEN_WARNED = False
-
-
-def _fsync_path(path: Path) -> None:
-    """``fsync`` a written file so its bytes are durable before anything references it."""
-    fd = os.open(path, os.O_RDONLY)
-    try:
-        os.fsync(fd)
-    finally:
-        os.close(fd)
 
 
 def _fsync_dir(path: Path) -> None:
@@ -226,11 +218,7 @@ def _write_latest_atomic(state_dir: Path, step: int, ckpt_name: str, rng_name: s
         "ckpt": ckpt_name,
         "rng": rng_name,
     }
-    latest = state_dir / LATEST_NAME
-    tmp = latest.with_name(latest.name + ".tmp")
-    tmp.write_text(json.dumps(payload, indent=2) + "\n")
-    _fsync_path(tmp)
-    os.replace(tmp, latest)  # atomic rename on POSIX
+    write_text_atomic(state_dir / LATEST_NAME, json.dumps(payload, indent=2) + "\n")
     # Make the rename durable BEFORE save_resume_checkpoint's GC unlinks the prior pair — else a
     # power-loss crash could drop the latest.json rename yet keep the GC unlink → dangling pointer.
     _fsync_dir(state_dir)
@@ -468,10 +456,10 @@ def save_resume_checkpoint(model: Any, state_dir: str | Path, step: int, *, keep
     # 1) model zip (policy + optimizer + num_timesteps), durable FIRST. (SB3 .save would append
     #    .zip; we pass it explicitly so _fsync_path opens the exact file.)
     model.save(zip_path)
-    _fsync_path(zip_path)
+    fsync_file(zip_path)
     # 2) RNG sidecar, durable SECOND (torch.save: numpy/python RNG state is not JSON-able).
     torch.save(_capture_rng(), rng_path)
-    _fsync_path(rng_path)
+    fsync_file(rng_path)
     # 3) latest.json LAST — only now does a resume see this checkpoint. A crash before here leaves
     #    the prior latest.json intact (bounded loss, not a torn pointer).
     _write_latest_atomic(state_dir, step, zip_path.name, rng_path.name)

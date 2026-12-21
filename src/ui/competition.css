@@ -214,6 +214,22 @@
     background-color: color-mix(in srgb, var(--lilac) 13%, transparent);
   }
 }
+@container hub (width < 800px) or (height < 500px) {
+  .bot-lineup {
+    display: none;
+  }
+  /* Keep the heading available for screen reader navigation (#249). */
+  .bot-config h2 {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    padding: 0;
+    margin: -1px;
+    overflow: hidden;
+    clip: rect(0, 0, 0, 0);
+    border: 0;
+  }
+}
 @container hub (width < 800px) {
   .bot-setup {
     width: min(100%, 32em);
@@ -239,20 +255,6 @@
   }
   .bot-setup .tt-label {
     margin-bottom: 0.4em;
-  }
-  .bot-lineup {
-    display: none;
-  }
-  /* Hide the heading visually but keep it for heading navigation (#249): the .sr-only declarations. */
-  .bot-config h2 {
-    position: absolute;
-    width: 1px;
-    height: 1px;
-    padding: 0;
-    margin: -1px;
-    overflow: hidden;
-    clip: rect(0, 0, 0, 0);
-    border: 0;
   }
   .bot-minimum {
     margin-top: 1.35em;
@@ -333,19 +335,6 @@
   .bot-entry + .bot-entry {
     margin-top: 0.34em;
   }
-  .bot-lineup {
-    display: none;
-  }
-  .bot-config h2 {
-    position: absolute;
-    width: 1px;
-    height: 1px;
-    padding: 0;
-    margin: -1px;
-    overflow: hidden;
-    clip: rect(0, 0, 0, 0);
-    border: 0;
-  }
   .bot-heading h2 {
     font-size: 1.18em;
   }
@@ -369,27 +358,11 @@
     font-size: 0.85em;
   }
 }
-/*
- * Forced colours drop the fills and shadows that mark picked bots and options (#247).
- * `forced-color-adjust: none` stops the browser painting a Canvas backplate
- * behind the label, which would hide HighlightText on Highlight.
- */
+
 @media (forced-colors: active) {
-  .bot-entry[aria-pressed='true'],
-  .bot-choices button[aria-pressed='true'] {
-    forced-color-adjust: none;
-    background: Highlight;
-    color: HighlightText;
-    border-color: Highlight;
-    box-shadow: none;
-  }
   .bot-entry[aria-pressed='true'] .bot-check {
     border-color: HighlightText;
   }
-}
-/* An SVG keeps a colour set on itself under forced colours, so these accents
-   stayed faint on a light Canvas (#262). Take the surrounding text colour. */
-@media (forced-colors: active) {
   .bot-summary .tt-icon,
   .match-results h2 .tt-icon {
     color: inherit;

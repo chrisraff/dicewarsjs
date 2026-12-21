@@ -4,8 +4,6 @@
  */
 import { Container, Sprite, Texture } from 'pixi.js';
 import { MAX_DICE } from '../engine/constants.js';
-import { CELL_HEIGHT, CELL_WIDTH } from './constants.js';
-import { computeCellPositions } from './HexGridRenderer.js';
 import { SHEET_COLUMNS, STACK_BOX, sheetURL, stackArt } from './stackArt.js';
 import { COLUMN_LIMIT, MIN_STACK_WIDTH, planNumbers, planStacks } from './stackLayout.js';
 
@@ -73,7 +71,9 @@ export class DiceRenderer {
     this.container = new Container();
     this.container.sortableChildren = true;
     parent.addChild(this.container);
-    this._pieces = new Map();
+    this._pieces = [];
+    this._sizes = [];
+    this._areas = null;
     this._onLayout = onLayout;
     this._bounds = null;
     this._geometry = null;
@@ -109,13 +109,17 @@ export class DiceRenderer {
   }
 
   setColorBlindMode(enabled) {
+    if (this._colorBlindMode === enabled) return;
     this._colorBlindMode = enabled;
+    this._layout();
   }
 
   setDiceDisplayMode(mode) {
     const next = ['stacks', 'angled', 'face-on', 'number'].includes(mode) ? mode : 'dice';
-    if (next !== this._displayMode) this._plan = null;
+    if (next === this._displayMode) return;
     this._displayMode = next;
+    this._plan = null;
+    this._layout();
   }
 
   // Delay the request until the first visible map. Plain counts work immediately
@@ -147,9 +151,9 @@ export class DiceRenderer {
   setGroup(ids) {
     if (!ids && !this._group) return;
     this._group = ids ? new Set(ids) : null;
-    for (const [id, { sprite }] of this._pieces) {
-      sprite.alpha = this._group && !this._group.has(id) ? 0.46 : 1;
-    }
+    this._pieces.forEach((piece, id) => {
+      if (piece) piece.sprite.alpha = this._group && !this._group.has(id) ? 0.46 : 1;
+    });
   }
 
   /** Choose the view from the CSS map slot, independent of zoom or pixel density. */
@@ -171,7 +175,9 @@ export class DiceRenderer {
     this._bounds = bounds;
     this._plan = null;
     // drawMap installs the new transform before drawing its first position.
-    if (!newMap) this._layout();
+    // A new board gets its matching geometry in drawAll. Never send the old anchors back.
+    if (newMap) this._areas = null;
+    else this._layout();
   }
 
   /**
@@ -179,7 +185,10 @@ export class DiceRenderer {
    * transparent padding, including the gap beside a partial second column.
    */
   hitTest(x, y) {
-    for (const [id, { sprite, shape }] of this._pieces) {
+    for (let id = 1; id < this._pieces.length; id++) {
+      const piece = this._pieces[id];
+      if (!piece) continue;
+      const { sprite, shape } = piece;
       const px = Math.floor(((x - sprite.x) / sprite.scale.x - STACK_BOX.x) * RESOLUTION);
       const py = Math.floor(((y - sprite.y) / sprite.scale.y - STACK_BOX.y) * RESOLUTION);
       const canvas = sprite.texture.source.resource;
@@ -229,66 +238,28 @@ export class DiceRenderer {
     this._silhouettes.clear();
   }
 
-  drawAll({ areas, grid }, geometry) {
-    let positions;
-    let changed = this._geometry !== geometry;
-    if (changed) {
-      this._geometry = geometry;
-      this._plan = null;
-    }
-    for (const [id, { sprite }] of this._pieces) {
-      if (!hasDice(areas[id])) {
-        sprite.destroy();
-        this._pieces.delete(id);
-        changed = true;
-      }
-    }
-    for (let id = 1; id < areas.length; id++) {
-      const area = areas[id];
-      if (!hasDice(area)) continue;
-      let piece = this._pieces.get(id);
-      if (!piece) {
-        const sprite = new Sprite({ anchor: ANCHOR });
-        sprite.alpha = this._group && !this._group.has(id) ? 0.46 : 1;
-        this.container.addChild(sprite);
-        piece = { sprite };
-        this._pieces.set(id, piece);
-      }
-      let center = geometry?.[id]?.center;
-      if (!center) {
-        this._plan = null;
-        positions ??= computeCellPositions(grid.width, grid.height);
-        center = {
-          x: positions.x[area.centerCell] + CELL_WIDTH / 2,
-          y: positions.y[area.centerCell] + CELL_HEIGHT / 2,
-        };
-      }
-
-      if (piece.center !== center || piece.count !== area.dice || piece.owner !== area.owner) {
-        piece.center = center;
-        piece.count = area.dice;
-        piece.owner = area.owner;
-        changed = true;
-      }
-    }
-    this._layout(changed);
+  drawAll({ areas }, geometry) {
+    if (geometry !== this._geometry) this._plan = null;
+    this._geometry = geometry;
+    this._areas = areas;
+    this._layout();
   }
 
   _placement(mode) {
     const x = this._scaleX;
     const y = this._scaleY;
-    if (mode === 'stacks' && this._geometry && this._bounds) {
+    if (mode === 'stacks' && this._bounds) {
       const minimum = this._displayMode === 'dice' ? MIN_STACK_WIDTH : 0;
       const stacks = planStacks(this._geometry, this._bounds, x, y, minimum);
       if (stacks) return stacks;
     }
-    const centers = [];
-    for (const [id, piece] of this._pieces) centers[id] = piece.center;
+    const centers = this._geometry.map(land => land?.center);
     return planNumbers(centers, this._bounds, x, y);
   }
 
-  _layout(changed = true) {
-    if (!this._pieces.size) return;
+  _layout() {
+    const areas = this._areas;
+    if (!areas) return;
     let mode = this._displayMode;
     if (mode === 'dice') mode = this._compact ? 'angled' : 'stacks';
     if (mode !== 'number' && this._wantsSheet()) this._loadSheet();
@@ -297,24 +268,44 @@ export class DiceRenderer {
     const x = this._scaleX;
     const y = this._scaleY;
     // Captures, reinforcements and palette changes reuse the same placement.
+    const newPlan = !this._plan;
     this._plan ??= this._placement(mode);
     const { width, bases, stacked } = this._plan;
     if (mode === 'stacks' && !stacked) mode = 'angled';
     const style = `${mode}-${this._colorBlindMode}`;
+    const refresh = newPlan || style !== this._style;
     if (style !== this._style) {
       this._clearTextures();
       this._style = style;
-    } else if (!changed) return;
+    }
 
-    const sizes = [];
-    for (const [id, piece] of this._pieces) {
-      const { sprite, count, owner } = piece;
-      const base = bases[id] ?? piece.center;
+    // A capture or reinforcement only affects the sprites whose dice changed.
+    const length = Math.max(areas.length, this._pieces.length);
+    let changed = false;
+    for (let id = 1; id < length; id++) {
+      const area = areas[id];
+      const piece = this._pieces[id];
+      if (!hasDice(area)) {
+        if (piece) {
+          piece.sprite.destroy();
+          this._pieces[id] = this._sizes[id] = null;
+          changed = true;
+        }
+        continue;
+      }
+      const { dice: count, owner } = area;
+      if (!refresh && piece?.count === count && piece.owner === owner) continue;
+      changed = true;
+      const sprite = piece?.sprite ?? new Sprite({ anchor: ANCHOR });
+      if (!piece) {
+        sprite.alpha = this._group && !this._group.has(id) ? 0.46 : 1;
+        this.container.addChild(sprite);
+      }
+      const base = bases[id];
       const index = count > COLUMN_LIMIT ? (base.index ?? 0) : 0;
       const { texture, art, shape } = this._texture(owner, count, mode, index);
       sprite.texture = texture;
-      piece.art = art;
-      piece.shape = shape;
+      this._pieces[id] = { sprite, count, owner, shape };
       const scale = width / art.unit;
       sprite.scale.set(scale / x, scale / y);
       sprite.position.set(
@@ -322,14 +313,18 @@ export class DiceRenderer {
         base.y - art.base.y * sprite.scale.y
       );
       sprite.zIndex = base.y;
-      sizes[id] = {
+      this._sizes[id] = {
         base,
         center: { x: sprite.x, y: sprite.y },
         width: art.width * scale,
         height: art.height * scale,
       };
     }
-    this._onLayout?.(x, y, sizes);
+    if (changed) {
+      this._pieces.length = areas.length;
+      this._sizes.length = areas.length;
+      this._onLayout?.(x, y, this._sizes);
+    }
   }
 
   destroy() {
@@ -339,7 +334,8 @@ export class DiceRenderer {
       this._sheet = null;
     }
     this.container.destroy({ children: true });
-    this._pieces.clear();
+    this._pieces.length = this._sizes.length = 0;
+    this._areas = null;
     this._clearTextures();
   }
 }

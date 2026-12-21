@@ -1,33 +1,12 @@
-/**
- * Shared CLI Utilities
- *
- * Bot loading (needs the bot registry + compiler) plus a re-export of the
- * lightweight arg/output helpers from `cli-args.mjs`. Scripts that only need the
- * lightweight helpers should import `cli-args.mjs` directly to avoid pulling the
- * bot registry (`builtInBots.js` → `ai_bc.js`) — see that file's header.
- */
-
 import path from 'node:path';
 
 import { compileCustomBot } from '../../src/arena/customBotCompiler.js';
-import { BUILT_IN_BOTS } from '../../src/arena/builtInBots.js';
+import { runArena } from '../../src/arena/arenaRunner.js';
+import { BUILT_IN_BOTS, PLAYER_VISIBLE_BOTS } from '../../src/arena/builtInBots.js';
 
 import { loadBotSource } from './cli-args.mjs';
 
-// Re-export the lightweight helpers so existing `cli-utils` importers are unaffected.
-export {
-  getArg,
-  getPositionalArg,
-  hasFlag,
-  loadBotSource,
-  colors,
-  pass,
-  fail,
-  warn,
-  toTitleCase,
-} from './cli-args.mjs';
-
-// --- Bot loading ---
+export * from './cli-args.mjs';
 
 /**
  * Compile a bot file into a callable function.
@@ -56,4 +35,48 @@ export function resolveBot(identifier) {
   // Try as file path
   const { name, fn, warnings } = loadBot(identifier);
   return { name, fn, source: 'file', warnings };
+}
+
+// Explicit filters preserve built-in registry order. The default follows the competitive roster.
+export function arenaBots(filter) {
+  let bots = PLAYER_VISIBLE_BOTS;
+  if (filter) {
+    const names = filter.split(',').map(s => s.trim());
+    bots = BUILT_IN_BOTS.filter(bot => names.includes(bot.name));
+    const missing = names.filter(name => !bots.some(bot => bot.name === name));
+    if (missing.length) {
+      console.error(`Unknown bot(s): ${missing.join(', ')}`);
+      console.error(`Available: ${BUILT_IN_BOTS.map(b => b.name).join(', ')}`);
+      process.exit(1);
+    }
+  }
+  if (bots.length < 2) {
+    console.error('Need at least 2 bots to run an arena.');
+    process.exit(1);
+  }
+  return bots;
+}
+
+export function runCliArena(bots, gameCount, label) {
+  const start = Date.now();
+  try {
+    const result = runArena({
+      bots,
+      gameCount,
+      baseSeed: 1,
+      recordHistory: false,
+      retainMatches: false,
+      onGameComplete: i => {
+        if ((i + 1) % 10 === 0 || i + 1 === gameCount)
+          process.stdout.write(`\rGames: ${i + 1}/${gameCount}`);
+      },
+    });
+    const elapsed = ((Date.now() - start) / 1000).toFixed(1);
+    const turns = label === 'Arena' ? ` (avg ${result.avgTurns} turns/game)` : '';
+    console.log(`\n\nCompleted in ${elapsed}s${turns}\n`);
+    return result;
+  } catch (err) {
+    console.error(`\n${label} failed: ${err.message}`);
+    process.exit(1);
+  }
 }

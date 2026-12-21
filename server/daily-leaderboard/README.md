@@ -1,19 +1,13 @@
 # Daily Conquest leaderboard (Cloudflare Worker + D1)
 
-The shared board behind Daily Conquest. It accepts a finished daily attempt,
-**re-simulates the submitted replay against that date's own seed** with the real
-game engine and `ai_default`, and records the score it derives — never the score
-the client claims.
-
-Everything under `src/` is deployed. The verifier itself lives in the game repo
-(`src/game/verifyDailyReplay.js`) and is imported by relative path; wrangler
-bundles it along with the engine it pulls in. There is nothing to vendor and no
-second copy of the rules to keep in sync.
+The Worker reconstructs the UTC board, checks each human move and reproduces the
+seeded opponents with `ai_default`. It computes the score from the verified
+journal. A loss freezes at elimination, even if the player watches the bots
+finish. Every move in that continuation still has to match.
 
 ## API
 
-Base URL is whatever the Worker is deployed to; the client reads it from
-`VITE_DAILY_LEADERBOARD_URL` at build time.
+The game reads the Worker's base URL from `VITE_DAILY_LEADERBOARD_URL` at build time.
 
 ### `GET /daily/{YYYY-MM-DD}`
 
@@ -26,16 +20,17 @@ Base URL is whatever the Worker is deployed to; the client reads it from
 ```
 
 Top 50 **wins**, fewest human turns first, earliest submission breaking a tie.
-Losses and draws never appear as entries; they only move `totals.finished`. Any
-well-formed date is readable, including closed boards.
+Losses and draws count toward `totals.finished`. Closed boards remain readable.
 
 ### `POST /daily/{YYYY-MM-DD}/results`
+
+Send the full game recording. The example abbreviates its config and actions.
 
 ```json
 { "version": 1, "name": "Ivan", "replay": { "version": 2, "config": {}, "actions": [] } }
 ```
 
-→ `201`
+A new result returns `201`.
 
 ```json
 { "accepted": true, "won": true, "turns": 14, "rank": 1, "totals": { "finished": 38, "won": 13 } }
@@ -43,10 +38,9 @@ well-formed date is readable, including closed boards.
 
 `rank` is `null` for a loss or a draw.
 
-Re-posting a game this address already landed is **idempotent**: the same name
-gets `200` with the same body (rank recomputed from the stored row) and nothing
-is inserted, so a retry after a lost response finishes cleanly. A _different_
-name on the same replay is `400 duplicate`.
+Retrying the same board and replay from the same address with the same
+normalized name returns `200` and the current rank without another insert.
+A different name on that retry gets `400 duplicate`.
 
 ### Errors
 
@@ -70,162 +64,98 @@ All errors are `{ "error": "<code>", "message": "<player-readable>" }`.
 | 405    | `method_not_allowed` | Wrong verb for the route                                                 |
 | 503    | `unavailable`        | Database error, or `IP_SALT` is not configured                           |
 
-Every code above has a player-facing sentence in `LEADERBOARD_MESSAGES`
-(`src/game/dailyLeaderboard.js`), which is the client's own copy — the `message`
-here is never rendered verbatim for a code the client knows. A code it does not
-know falls back to the server's `message`, clamped to one line; a `429` with no
-usable code falls back to the rate-limit sentence, and any `5xx` to the
-"having trouble" one. A client from another build should do the same.
+The browser uses `LEADERBOARD_MESSAGES` in `src/game/dailyLeaderboard.js`.
+Unknown codes fall back to a single line of server copy up to 200 characters,
+or a generic rate-limit or server error for `429` and `5xx`.
 
-### CORS, and what actually guards the write
+### Validation and browser access
 
-`GET` is open to anyone: only the origins in `ALLOWED_ORIGINS` get an
-`Access-Control-Allow-Origin` header, so a page from anywhere else can't read
-the answer. `OPTIONS` returns `204` with the preflight headers, and there is no
-wildcard.
+The browser and Worker both use `src/game/dailySubmission.js` for the envelope
+version and name rules. The Worker validates submissions again. It normalizes
+names to NFC, collapses whitespace and requires 1–16 letters, digits, spaces,
+underscores or hyphens with a visible letter or digit. The server alone checks
+reserved names and blocked terms in `src/names.js`.
 
-CORS is **not** what protects `POST`, and it never could be: those headers
-decide whether a browser hands the response to a page, not whether this Worker
-runs. A form-style `text/plain` post from any page on the web is a "simple"
-request the browser sends without a preflight. So the write endpoint refuses,
-before it does anything else:
-
-- a request with no `Origin`, or an `Origin` that is not in `ALLOWED_ORIGINS`
-  → `403 forbidden`;
-- a `Content-Type` that isn't `application/json` → `415 invalid_body`, which
-  also means any cross-origin POST must survive a preflight to reach the
-  handler at all.
-
-Both are a **browser** CSRF guard and nothing more: `curl`, or any non-browser
-client, can set whatever `Origin` it likes. What bounds abuse is the per-address
-attempt cap, the body and depth limits, and the fact that the score comes from
-the re-simulation rather than from the request.
+`GET` is public. Only listed origins receive `Access-Control-Allow-Origin`.
+`OPTIONS` returns `204` with preflight headers. Since simple cross-origin
+requests can reach a handler even when the page cannot read the response,
+`POST` requires a listed `Origin` and `application/json` before reading the body.
+Non-browser callers can supply their own origin. Size, depth, verification
+and rate limits apply to every caller.
 
 ### Rate limits
 
-Two counters per (board, address), both enforced by the write itself — a
-conditional `UPDATE … WHERE count < N` whose `changes` count is the verdict, so
-a burst of simultaneous requests cannot all read an under-cap value and all go
-through:
+Conditional SQL writes enforce both limits per UTC board and address.
 
 | Counter              | Cap | Charged                          | Bounds            |
 | -------------------- | --- | -------------------------------- | ----------------- |
 | `requests_per_ip`    | 12  | before the replay is verified    | CPU spend         |
 | `submissions_per_ip` | 3   | by the insert, in the same batch | rows on the board |
 
-The attempt counter is the one that matters for abuse: verification is the
-expensive step, and counting only ACCEPTED posts left every rejected submission
-free. A malformed body, an unlisted origin or a bad name is refused before the
-charge, so a typo doesn't cost a player an attempt.
+Malformed submissions and disallowed origins or names cost no attempt.
+Failed verification and retries count as attempts. D1 commits a result and
+its submission count in one batch.
 
-## What is stored, and what is not
+## Stored data and limitations
 
-Stored per submission: the display name and the verified `won`/`drew`/`turns`/
-`attacks`/`captures`, plus a salted SHA-256 of `${IP_SALT}:${date}:${address}`
-(to cap submissions — the date is in the preimage, so the digest is a per-day
-pseudonym and not a handle that follows anyone from board to board), and a
-SHA-256 of the replay's identity: the date, the board fields the verifier
-compares, and the action list. Not the raw body — that would have keyed the
-duplicate index on `metadata`'s wall-clock timestamp and on the client's key
-order, so an honest retry looked like a new game. It exists to reject the same
-submitter posting the same game twice, and is scoped per address because two
-players _can_ produce identical replays on a fixed seed.
+Each row stores date, time, display name, verified win and draw flags, turns,
+attacks, captures and two SHA-256 digests. The address digest includes a secret
+salt and board date (`${IP_SALT}:${date}:${address}`). The replay digest covers
+the date, board fields in a stable order and actions, excluding metadata such
+as timestamps. The database stores neither the replay nor the raw address.
 
-**Not stored:** the replay, the raw address, cookies, or any other identifier.
-The address hash is one-way and salted with a secret that never leaves the
-Worker, so the table cannot be turned back into a list of who played.
-
-## Anti-cheat, honestly
-
-What the server actually guarantees: the submitted game was played on that
-date's real board, every human move was legal, the opponents played the moves
-`ai_default` really produces on that board, the game genuinely finished, and the
-turn count is the one the engine produced.
-
-What it does **not** guarantee: that a person only played once. That is enforced
-client-side in `localStorage` plus the per-address cap here, and the owner
-accepts the tradeoff. Someone determined can replay the board offline and submit
-their best run.
-
-The name blocklist in `src/names.js` is a speed bump, not moderation. Delete a
-bad row by hand:
+The browser uses `localStorage` to score the first completed attempt. A player
+can still practice offline and submit a better run. The blocklist also requires
+manual oversight. To remove an offending entry, substitute its row id.
 
 ```sh
-wrangler d1 execute dicewars-daily --remote \
+npx wrangler d1 execute dicewars-daily --remote \
   --command "DELETE FROM results WHERE id = 123"
 ```
 
 ## Deploy
 
-From this directory (`server/daily-leaderboard/`). It has its own
-`package.json`; `wrangler` is **not** a dependency of the game repo.
+Run the following commands from `server/daily-leaderboard/`. This directory has
+its own `package.json` for Wrangler.
 
 ```sh
-npm install                       # installs wrangler here only
+npm install
 npx wrangler login
+npx wrangler d1 create dicewars-daily
 ```
 
-1. **Create the database** and copy the id it prints into `wrangler.toml`
-   (`database_id`):
+Copy the returned id into `database_id` in `wrangler.toml`. Check that
+`ALLOWED_ORIGINS` includes the deployed game’s origin, `https://dicewars.cc`. Apply the schema
+(safe to rerun), set a long random secret and deploy.
 
-   ```sh
-   npx wrangler d1 create dicewars-daily
-   ```
+```sh
+npm run migrate
+openssl rand -hex 32              # enter this value at the secret prompt
+npx wrangler secret put IP_SALT
+npm run deploy
+```
 
-2. **Apply the schema** (safe to re-run):
+After raising the [CPU budget](#cost-and-limits), set the GitHub repository
+variable to the printed Worker URL without a trailing slash. The Pages build
+passes this to Vite. Leaving the variable unset keeps daily results local.
 
-   ```sh
-   npm run migrate
-   ```
+```sh
+gh variable set DAILY_LEADERBOARD_URL --body "https://dicewars-daily-leaderboard.<subdomain>.workers.dev"
+```
 
-3. **Set the address salt.** Any long random string; generate one with
-   `openssl rand -hex 32`. Submissions are refused with `503` until this exists:
+### Deploy order
 
-   ```sh
-   npx wrangler secret put IP_SALT
-   ```
+Wrangler bundles the game modules by relative import. Deploy the Worker
+before or alongside Pages when changing shared rules, scores or submissions.
+An older verifier may reject legitimate games. The shared dependencies include
 
-4. **Adjust `ALLOWED_ORIGINS`** in `wrangler.toml` if the game is served from
-   somewhere other than `https://dicewars.cc`.
-
-5. **Deploy** and note the `*.workers.dev` URL it prints:
-
-   ```sh
-   npm run deploy
-   ```
-
-6. **Point the game at it** — only once the CPU ceiling is raised (see [Cost and
-   limits](#cost-and-limits); the free plan's 10 ms budget cuts off a long
-   replay mid-verification). Set the GitHub repository variable
-   `DAILY_LEADERBOARD_URL` to that URL (no trailing slash). The Pages build
-   passes it to Vite as `VITE_DAILY_LEADERBOARD_URL`; with the variable unset,
-   the client treats the leaderboard as disabled and the UI hides it, so the
-   game keeps working with local results only.
-
-   ```sh
-   gh variable set DAILY_LEADERBOARD_URL --body "https://dicewars-daily-leaderboard.<subdomain>.workers.dev"
-   ```
-
-### Deploy order: the Worker replays the game, so it holds a copy of the rules
-
-The Worker bundles the engine. If a deploy changes how a game plays or how it is
-scored while the Worker is still running the old code, every honest post fails
-`unverifiable` — the board fields still match, so it does not even come back as
-`wrong_board`.
-
-So a change under any of:
-
-- `src/engine/`
-- `src/ai/ai_default.js`
-- `src/game/matchJournal.js`
-- `src/game/verifyDailyReplay.js`
-- `src/game/dailyChallenge.js`
+- `src/engine/` and `src/utils/config.js`
+- `src/ai/ai_default.js` and `src/ai/randomAttack.js`
+- `src/game/dailyChallenge.js`, `src/game/dailySubmission.js`, `src/game/matchJournal.js` and `src/game/verifyDailyReplay.js`
 - `src/arena/replayFormat.js`
 
-must be shipped with `npm run deploy` of this Worker **before or with** the Pages
-deploy of the game — or, if the boards themselves are meant to change, with a
-`DAILY_VERSION` bump so old and new are different challenges rather than the same
-one scored two ways.
+Bump `DAILY_VERSION` for intentional board changes so different recipes receive
+distinct identifiers.
 
 ### Local development
 
@@ -234,13 +164,10 @@ npm run dev              # wrangler dev on http://localhost:8787
 npm run migrate:local    # apply the schema to the local D1
 ```
 
-`wrangler dev` has no `CF-Connecting-IP`, so every local request shares one
-`unknown` bucket and the caps are reached fast. To get per-address buckets
-locally, set `TRUST_FORWARDED_FOR = "1"` and the Worker will read
-`X-Forwarded-For` instead — never set it in production, where the header is
-caller-supplied and would hand anyone a fresh bucket per request. Put both it
-and `IP_SALT` in a `.dev.vars` file (git-ignored, and listed in the repo's root
-`.gitignore`):
+Without `CF-Connecting-IP`, local requests share the `unknown` rate limit bucket.
+To test per-address limits locally, put these values in a git-ignored
+`.dev.vars` file. **Leave `TRUST_FORWARDED_FOR` unset in production.** A caller
+can choose any `X-Forwarded-For` header.
 
 ```sh
 IP_SALT="local-dev-salt"
@@ -249,38 +176,22 @@ TRUST_FORWARDED_FOR="1"
 
 ### Cost and limits
 
-Verifying one replay re-simulates a whole game. Measured on an M-series Mac —
-Cloudflare's hardware is slower, so read these as a floor:
-
-| Replay                  | CPU                        |
-| ----------------------- | -------------------------- |
-| typical daily game      | 1.6 ms median              |
-| 840 actions / 215 turns | 6.5 ms median, 10.4 ms p90 |
-
-The long tail does **not** fit the free plan's 10 ms per-request budget, and it
-is a legitimate result — an eliminated player who spectates on to the turn-cap
-draw — not an attack. On the free plan those submissions get cut off
-mid-verification and the player who earned them sees an error.
-
-So: **move the Worker to Workers Paid and uncomment the `[limits] cpu_ms` block
-in `wrangler.toml` before setting the `DAILY_LEADERBOARD_URL` repository
-variable.** Until that variable is set the client treats the leaderboard as
-disabled and the game keeps working on local results, which is the honest state
-to ship in the meantime.
-
-Reads are two indexed queries — the top wins and the totals, issued together —
-and cost nothing to speak of.
+Before enabling `DAILY_LEADERBOARD_URL`, move the Worker to Workers Paid and
+uncomment `[limits]` and `cpu_ms` in `wrangler.toml`. Long spectated games can
+exceed the 10 ms CPU budget used for the original deployment plan. Historical
+M-series Mac measurements were 1.6 ms median for a typical game and 6.5 ms
+median / 10.4 ms p90 for 840 actions over 215 turns. Check deployed CPU usage
+when changing the verifier.
 
 ## Tests
 
-The suites live with the game's tests, not here, because they exercise the
-Worker against replays produced by the real `GameController`:
+From the repository root, run
 
 ```sh
-npx vitest run tests/server
+npx vitest run tests/server tests/game/dailyLeaderboard.test.js
 ```
 
-`tests/server/dailyReplayFixture.js` plays real daily games headlessly;
-`tests/server/dailyLeaderboardWorker.test.js` drives `handleRequest` against an
-in-memory SQLite database bound as `DB` through the same D1 interface the
-Worker uses in production.
+The server tests play real games with `GameController` and exercise production
+SQL against in-memory SQLite. The D1 stand-in serializes batches on one
+connection. These tests check SQL predicates and rollback. They cannot
+reproduce live D1 concurrency or measure deployed CPU time.

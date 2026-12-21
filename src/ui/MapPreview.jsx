@@ -5,7 +5,7 @@
  * @module ui/MapPreview
  */
 
-import { useEffect, useRef } from 'preact/hooks';
+import { useEscape, useMountFocus } from './hooks/navigation.js';
 import { useGameStore } from './hooks/useGameStore.js';
 import { DIFFICULTY_MODES } from '../ai/difficultyModes.js';
 import { LUCK_LEVELS } from '../utils/config.js';
@@ -14,41 +14,18 @@ import { COLORBLIND_PLAYER_COLOR_NAMES, PLAYER_COLOR_NAMES } from '../renderer/c
 import { SeatBadge, TableIcon } from './tabletopIcons.jsx';
 import './mapPreview.css';
 
-/** "Medium" → "medium map"; unknown/missing sizes are simply left out. */
-const mapSizeLabel = mapSize => (typeof mapSize === 'string' ? `${mapSize} map` : null);
-
-/** Preset name, or "custom" for a hand-picked lineup; anything else is left out. */
-const difficultyLabel = difficulty =>
-  DIFFICULTY_MODES[difficulty]?.name.toLowerCase() ?? (difficulty === 'custom' ? 'custom' : null);
-
-/**
- * "lucky" / "very lucky" (#179) — the name of the rung the *engine* is playing,
- * read off the game's own `config.handicap`, not the remembered preference.
- *
- * They differ: the controller stores the picked rung even for an AI-vs-AI game,
- * which has no human seat and so derives `handicap: null`. Reading the store's
- * `config.luck` there would label a spectator board "very lucky". A null
- * handicap is left out like the sibling labels' unknowns — but a level the
- * ladder can't name is NOT: the engine accepts more levels than the ladder
- * names, and omitting an active handicap would print a line identical to a
- * fair game's, a false claim rather than a missing detail.
- *
- * @param {{ level: number } | null} [handicap] - GameState.config.handicap
- */
-const luckLabel = handicap => {
-  if (!(handicap?.level >= 1)) return null;
-  const level = LUCK_LEVELS.find(entry => entry.id === handicap.level);
-  return level ? level.name.toLowerCase() : `luck level ${handicap.level}`;
-};
-
-/** The setup describes the current board, including the engine's resolved handicap. */
-export function describeSetup(config = {}, handicap = null) {
-  const parts = [
-    Number.isInteger(config.playerCount) ? `${config.playerCount} players` : null,
-    mapSizeLabel(config.mapSize),
-    difficultyLabel(config.difficulty),
-    luckLabel(handicap),
-  ].filter(Boolean);
+// Describe the actual handicap. Spectator games retain the saved luck rung
+// but always play with fair dice.
+function describeSetup({ playerCount, mapSize, difficulty }, handicap) {
+  const parts = [];
+  if (Number.isInteger(playerCount)) parts.push(`${playerCount} players`);
+  if (typeof mapSize === 'string') parts.push(`${mapSize} map`);
+  const mode = difficulty === 'custom' ? difficulty : DIFFICULTY_MODES[difficulty]?.name;
+  if (mode) parts.push(mode.toLowerCase());
+  if (handicap?.level >= 1) {
+    const option = LUCK_LEVELS.find(entry => entry.id === handicap.level);
+    parts.push(option ? option.name.toLowerCase() : `luck level ${handicap.level}`);
+  }
   return parts.join(' · ');
 }
 
@@ -80,42 +57,18 @@ function StartingSeat({ game, human, colorBlind }) {
 }
 
 export function MapPreview({ store, onAccept, onReject, onBack, boardRef, settings }) {
-  const warnings = useGameStore(store, s => s.aiLoadWarnings);
-  const config = useGameStore(store, s => s.config);
-  const daily = useGameStore(store, s => s.dailyChallenge);
-  const game = useGameStore(store, s => s.gameState);
-  const human = useGameStore(store, s => s.humanPlayerIndex);
-  const colorBlind = useGameStore(store, s => s.preferences.colorBlindMode);
-  const playRef = useRef(null);
-
-  /*
-   * Focus Play or Watch once on arrival. Leave focus on New map after
-   * rerolling so the player can keep comparing boards with the keyboard.
-   */
-  useEffect(() => {
-    playRef.current?.focus({ preventScroll: true });
-  }, []);
-
-  /*
-   * Escape is the keyboard twin of the BACK button. KeyboardController stays
-   * out of it — that one only acts while `screen === 'playing'`.
-   *
-   * Listening on `window` rather than `document` is deliberate: the settings
-   * dropdown's Escape handler sits on `document`, i.e. strictly earlier in the
-   * bubble path, and stops the event there while the dropdown is open — so
-   * Escape closes the dropdown without also throwing the player back to the
-   * title. `defaultPrevented` is honored too, for any consumer that only
-   * cancels the event.
-   */
-  useEffect(() => {
-    if (!onBack) return undefined;
-    const handleKey = event => {
-      if (event.key !== 'Escape' || event.defaultPrevented) return;
-      onBack();
-    };
-    window.addEventListener('keydown', handleKey);
-    return () => window.removeEventListener('keydown', handleKey);
-  }, [onBack]);
+  const [warnings, config, daily] = useGameStore(store, s => [
+    s.aiLoadWarnings,
+    s.config,
+    s.dailyChallenge,
+  ]);
+  const [game, human, colorBlind] = useGameStore(store, s => [
+    s.gameState,
+    s.humanPlayerIndex,
+    s.preferences?.colorBlindMode,
+  ]);
+  const playRef = useMountFocus();
+  useEscape(onBack);
 
   const setup = daily ? describeSetup(daily) : describeSetup(config, game?.config?.handicap);
 

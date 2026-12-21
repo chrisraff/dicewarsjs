@@ -1,60 +1,36 @@
 #!/usr/bin/env node
-
-/**
- * Bot Benchmark Tool
- *
- * Measures bot performance: timing, win rate, ELO, and placement.
- *
- * Usage:
- *   npm run benchmark-bot -- bots/my-bot.js             # 50 games
- *   npm run benchmark-bot -- bots/my-bot.js --games 200  # 200 games
- *   npm run benchmark-bot -- Adaptive                     # benchmark built-in bot
- */
-
-import { getArg, getPositionalArg, resolveBot, colors } from './lib/cli-utils.mjs';
-import { runArena } from '../src/arena/arenaRunner.js';
+import {
+  cliArgs,
+  integerArg,
+  cliError,
+  resolveBot,
+  colors,
+  printTable,
+  runCliArena,
+} from './lib/cli-utils.mjs';
 import { BUILT_IN_BOTS, PLAYER_VISIBLE_BOTS } from '../src/arena/builtInBots.js';
 
-const args = process.argv.slice(2);
-const identifier = getPositionalArg(args);
-const gameCount = parseInt(getArg(args, 'games', '50'), 10);
+const args = cliArgs(['games'], { maxPaths: 1 });
+const identifier = args.paths[0];
 
-if (!identifier) {
-  console.error('Usage: npm run benchmark-bot -- <file|bot-name> [--games N]');
-  console.error('\nExamples:');
-  console.error('  npm run benchmark-bot -- bots/my-bot.js');
-  console.error('  npm run benchmark-bot -- bots/my-bot.js --games 200');
-  console.error('  npm run benchmark-bot -- Adaptive');
-  console.error(`\nBuilt-in bots: ${BUILT_IN_BOTS.map(b => b.name).join(', ')}`);
-  process.exit(1);
-}
+const available = `Built-in bots: ${BUILT_IN_BOTS.map(b => b.name).join(', ')}`;
+if (!identifier)
+  cliError(`Usage: npm run benchmark-bot -- <file|bot-name> [--games N]\n${available}`);
 
-if (!Number.isFinite(gameCount) || gameCount < 1) {
-  console.error('Invalid --games value. Must be a positive integer.');
-  process.exit(1);
-}
-
-// --- Resolve target bot ---
+const gameCount = integerArg(args, 'games', 50);
 
 let targetBot;
 try {
   targetBot = resolveBot(identifier);
 } catch (err) {
-  console.error(`Error: ${err.message}`);
-  console.error(`\nBuilt-in bots: ${BUILT_IN_BOTS.map(b => b.name).join(', ')}`);
-  process.exit(1);
+  cliError(`Error: ${err.message}\n${available}`);
 }
 
 const sourceLabel = targetBot.source === 'builtin' ? '(built-in)' : `(from ${identifier})`;
 console.log(`Benchmarking: ${colors.bold}${targetBot.name}${colors.reset} ${sourceLabel}`);
 
-if (targetBot.warnings?.length) {
-  for (const w of targetBot.warnings) {
-    console.log(`  ${colors.yellow}Warning:${colors.reset} ${w}`);
-  }
-}
-
-// --- Wrap with timing ---
+for (const w of targetBot.warnings ?? [])
+  console.log(`  ${colors.yellow}Warning:${colors.reset} ${w}`);
 
 let totalMs = 0;
 let callCount = 0;
@@ -73,61 +49,16 @@ function timedBot(state) {
   }
 }
 
-// --- Build bots array ---
-
-/*
- * When benchmarking a built-in, replace it with the timed version
- * When benchmarking a file bot, add it alongside the player-visible roster (rename on collision).
- * Opponents are drawn from PLAYER_VISIBLE_BOTS, not the full registry: that excludes the hidden
- * bots (the BC/PPO dev nets plus the #164-trimmed heuristics), which players never face. (The
- * target bot may still BE a hidden built-in resolved by name; only the opponent field is the
- * visible roster.)
- */
-let targetName = targetBot.name;
-let opponents;
-
-if (targetBot.source === 'builtin') {
-  opponents = PLAYER_VISIBLE_BOTS.filter(b => b.name !== targetBot.name).map(b => ({
-    name: b.name,
-    fn: b.fn,
-  }));
-} else {
-  if (BUILT_IN_BOTS.some(b => b.name === targetName)) {
-    targetName = `${targetName} (custom)`;
-  }
-  opponents = PLAYER_VISIBLE_BOTS.map(b => ({ name: b.name, fn: b.fn }));
-}
-
+// A file bot may share a name with an existing opponent.
+const customCollision =
+  targetBot.source !== 'builtin' && BUILT_IN_BOTS.some(b => b.name === targetBot.name);
+const targetName = customCollision ? `${targetBot.name} (custom)` : targetBot.name;
+const opponents = PLAYER_VISIBLE_BOTS.filter(b => b.name !== targetName);
 const bots = [{ name: targetName, fn: timedBot }, ...opponents];
-
-// --- Run arena ---
 
 console.log(`Running ${gameCount} games against ${opponents.length} opponents...\n`);
 
-const startTime = Date.now();
-
-let result;
-try {
-  result = runArena({
-    bots,
-    gameCount,
-    baseSeed: 1,
-    onGameComplete: i => {
-      if ((i + 1) % 10 === 0 || i + 1 === gameCount) {
-        process.stdout.write(`\rGames: ${i + 1}/${gameCount}`);
-      }
-    },
-  });
-} catch (err) {
-  console.error(`\nBenchmark failed: ${err.message}`);
-  process.exit(1);
-}
-
-const elapsed = ((Date.now() - startTime) / 1000).toFixed(1);
-console.log(`\n\nCompleted in ${elapsed}s\n`);
-
-// --- Extract target bot stats ---
-
+const result = runCliArena(bots, gameCount, 'Benchmark');
 const targetStats = result.bots.find(b => b.name === targetName);
 
 if (!targetStats) {
@@ -135,8 +66,6 @@ if (!targetStats) {
   console.error(`Available bots: ${result.bots.map(b => b.name).join(', ')}`);
   process.exit(1);
 }
-
-// --- Print results ---
 
 console.log(`Results for ${colors.bold}"${targetName}"${colors.reset}:\n`);
 
@@ -156,11 +85,6 @@ console.log(
 );
 console.log(`    Avg Placement:  ${targetStats.avgPlacement}`);
 console.log(`    Attack Win Rate: ${(targetStats.attackWinRate * 100).toFixed(1)}%`);
-/*
- * Arena-side forced-end counts. A non-zero `errors` means the bot threw on some turns —
- * a broken/mis-registered bot can otherwise hide behind a clean low win% / low ELO (#53).
- * runArena already console.warns above a high error fraction; this surfaces the raw counts.
- */
 if (targetStats.errors > 0 || targetStats.invalidMoves > 0 || targetStats.maxMovesHit > 0) {
   console.log(
     `    Forced ends:    ${targetStats.errors} error(s), ` +
@@ -179,13 +103,4 @@ const rows = result.bots.map((bot, i) => [
   bot.gamesPlayed > 0 ? `${((bot.wins / bot.gamesPlayed) * 100).toFixed(1)}%` : '0%',
 ]);
 
-const allRows = [header, ...rows];
-const widths = header.map((_, col) => Math.max(...allRows.map(row => row[col].length)));
-
-function formatRow(row) {
-  return `    ${row.map((cell, i) => cell.padStart(widths[i])).join('  ')}`;
-}
-
-console.log(formatRow(header));
-console.log(`    ${widths.map(w => '-'.repeat(w)).join('  ')}`);
-rows.forEach(row => console.log(formatRow(row)));
+printTable([header, ...rows], { right: true, indent: '    ' });

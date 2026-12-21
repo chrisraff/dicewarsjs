@@ -17,7 +17,7 @@ function Header({ round, daily, settings, controller }) {
           aria-label="Dice Wars, return home"
           aria-haspopup="dialog"
           title="Return home (Esc)"
-          onClick={() => controller.openQuitConfirm()}
+          onClick={controller.openQuitConfirm}
         >
           <span className="tt-logo" aria-hidden="true">
             <span>Dice</span>
@@ -39,7 +39,7 @@ function Header({ round, daily, settings, controller }) {
         aria-label="Rules: how to play"
         title="How to play"
         className="tt-rules"
-        onClick={() => controller.openRules()}
+        onClick={controller.openRules}
       >
         <TableIcon name="book" />
         <span>How to play</span>
@@ -49,16 +49,19 @@ function Header({ round, daily, settings, controller }) {
 }
 
 export function GameHUD({ store, controller, settings, boardRef, rollRef }) {
-  const game = useGameStore(store, visibleBoard);
-  const names = useGameStore(store, s => s.playerNames);
-  const human = useGameStore(store, s => s.humanPlayerIndex);
-  const prefs = useGameStore(store, s => s.preferences);
-  const daily = useGameStore(store, s => s.dailyChallenge);
-  const difficulty = useGameStore(store, s => s.config.difficulty);
-  const awaiting = useGameStore(store, s => s.awaitingInput);
-  const group = useGameStore(store, s => s.supplyGroup);
-  const preview = useGameStore(store, s => s.attackPreview);
-  const reinforcing = useGameStore(store, s => s.reinforcingPlayer);
+  const [game, names, human, prefs] = useGameStore(store, s => [
+    visibleBoard(s),
+    s.playerNames,
+    s.humanPlayerIndex,
+    s.preferences,
+  ]);
+  const [daily, difficulty] = useGameStore(store, s => [s.dailyChallenge, s.config.difficulty]);
+  const [awaiting, group, preview, reinforcing] = useGameStore(store, s => [
+    s.awaitingInput,
+    s.supplyGroup,
+    s.attackPreview,
+    s.reinforcingPlayer,
+  ]);
   if (!game) return null;
 
   const current = game.turnOrder[game.currentPlayerIndex];
@@ -80,7 +83,7 @@ export function GameHUD({ store, controller, settings, boardRef, rollRef }) {
       />
       {/* The canvas sits behind the HUD. Its transform follows this exact box. */}
       <div className="tt-map" ref={boardRef} aria-hidden="true" />
-      <BoardFocus store={store} onSelect={id => controller.handleTerritoryClick(id)} />
+      <BoardFocus store={store} onSelect={controller.handleTerritoryClick} />
       <GameOverlay
         rollRef={rollRef}
         store={store}

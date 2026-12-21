@@ -76,8 +76,7 @@
 .dw-tab[aria-current] .tt-icon {
   color: var(--gold);
 }
-.hub-shell :is(button, a):focus-visible,
-.dw-screen-title:focus-visible {
+.hub-shell :is(button, a):focus-visible {
   outline: 3px solid var(--ui-text);
   outline-offset: 2px;
 }
@@ -213,26 +212,11 @@
     font-size: 2em;
   }
 }
-/*
- * Forced colours draw every tab's border alike, so fill the current one (#247).
- * `forced-color-adjust: none` stops the browser painting a Canvas backplate
- * behind the label, which would hide HighlightText on Highlight.
- */
+
 @media (forced-colors: active) {
-  .dw-tab[aria-current] {
-    forced-color-adjust: none;
-    background: Highlight;
-    color: HighlightText;
-    border-color: Highlight;
-    box-shadow: none;
-  }
   .dw-tab[aria-current] .tt-icon {
     color: HighlightText;
   }
-}
-/* The veil is translucent, and forced colours keep its alpha, so the bot board
-   showed through behind the cards and the browser's text backplates (#262). */
-@media (forced-colors: active) {
   .hub-shell {
     background: Canvas;
   }

@@ -1,15 +1,4 @@
-/**
- * Battle Animation
- *
- * Each side rolls in its own row in the preview dock. Dice bounce with the
- * original gravity and settle in fixed slots so all eight faces remain
- * readable. With reduced motion the final rolls appear immediately.
- *
- * @module renderer/BattleAnimation
- */
-
 import { Container, Graphics, Text } from 'pixi.js';
-import { getPipPositions } from './dicePips.js';
 import { stackColors } from './stackArt.js';
 import { getTheme } from './themes.js';
 
@@ -19,9 +8,21 @@ const TOTAL_WIDTH = 64;
 const ROW_OFFSET = 22;
 const DIE_SIZE = 24;
 const DIE_GAP = 30;
-const PIPS = Array.from({ length: 7 }, (_, value) =>
-  value ? getPipPositions(value, DIE_SIZE * 0.25) : []
-);
+const offset = DIE_SIZE / 4;
+const center = [0, 0];
+const nw = [-offset, -offset];
+const ne = [offset, -offset];
+const sw = [-offset, offset];
+const se = [offset, offset];
+const PIPS = [
+  [],
+  [center],
+  [nw, se],
+  [nw, center, se],
+  [nw, ne, sw, se],
+  [nw, ne, center, sw, se],
+  [nw, ne, [-offset, 0], [offset, 0], sw, se],
+];
 const GRAVITY = 3;
 const BOUNCE_REDUCTION = 3;
 const MAX_BOUNCES = 2;
@@ -36,23 +37,12 @@ function hasFaces(roll) {
   );
 }
 
-/**
- * Create a battle animation manager.
- *
- * @param {import('pixi.js').Application} app - PixiJS app (for ticker)
- * @returns {{ play: Function, cancel: Function, destroy: Function, container: Container,
- *   setColorBlindMode: Function, setTheme: Function, setViewport: Function }}
- */
 export function createBattleAnimation(app) {
   const container = new Container();
   container.visible = false;
   app.stage.addChild(container);
 
-  /** @type {(() => void) | null} Resolve function for pending animation */
-  let pendingResolve = null;
-  /** @type {(() => void) | null} Ticker callback driving the current roll */
-  let activeTick = null;
-  /** @type {boolean} Color-blind mode */
+  let active = null;
   let colorBlindMode = false;
   let theme = getTheme('dark');
   let viewport = null;
@@ -89,50 +79,19 @@ export function createBattleAnimation(app) {
     if (container.visible) placePanel();
   }
 
-  /*
-   * Detach and destroy the current play's display objects. removeChildren()
-   * alone leaks each child's GraphicsContext (pixi v8 frees it only on an
-   * explicit destroy({ context: true })), which adds up over the many battles
-   * of a long game.
-   */
-  function disposeChildren() {
-    for (const child of container.removeChildren()) {
-      child.destroy({ children: true, context: true });
-    }
-  }
-
-  /**
-   * Play a battle animation and return a Promise that resolves when done.
-   *
-   * @param {Object} battleResult - From engine: { attackerRoll, defenderRoll, success }
-   * @param {number} attackerPlayerIndex - Player index of attacker
-   * @param {number} defenderPlayerIndex - Player index of defender
-   * @param {Object} [options]
-   * @param {number} [options.speed=1] - Speed multiplier
-   * @param {boolean} [options.reducedMotion=false] - Show only the settled result
-   * @returns {Promise<void>}
-   */
   function play(battleResult, attackerPlayerIndex, defenderPlayerIndex, options = {}) {
     const speed = options.speed || 1;
     const reducedMotion = options.reducedMotion ?? false;
 
+    // A replacement, even a malformed one, must release the previous turn.
+    cancel();
     if (!hasFaces(battleResult?.attackerRoll) || !hasFaces(battleResult?.defenderRoll)) {
-      /*
-       * Nothing to roll. Go out through cancel() rather than just hiding the
-       * container: a roll already in flight owns a ticker callback and an
-       * unresolved promise, and returning past that bookkeeping would leave it
-       * animating invisibly with its caller awaiting forever.
-       */
       console.warn('[BattleAnimation] Malformed battleResult, skipping roll:', battleResult);
-      cancel();
       return Promise.resolve();
     }
 
-    // Release the previous caller and detach its ticker before replacing the dice.
-    if (pendingResolve) cancel();
-
     return new Promise(resolve => {
-      pendingResolve = resolve;
+      active = { tick, resolve };
       container.visible = true;
 
       // Luck rolls contain dropped dice too. Only the kept faces score.
@@ -191,55 +150,34 @@ export function createBattleAnimation(app) {
         }
       }
 
-      activeTick = tick;
       app.ticker.add(tick);
     });
   }
 
-  /**
-   * Stop the roll in flight and clear the dice off the canvas, resolving the
-   * promise `play()` handed out so its awaiting caller isn't left hanging.
-   * Used when a game is abandoned mid-battle (#181) — without it the dice keep
-   * tumbling over whatever the canvas shows next.
-   */
   function cancel() {
-    if (activeTick) {
-      app.ticker.remove(activeTick);
-      activeTick = null;
-    }
-    /*
-     * Take the resolver first and release it in a `finally`, so a throw while
-     * tearing down the display objects still frees the awaiting caller — the AI
-     * loop is parked on this promise, and leaking it wedges every later turn.
-     */
-    const resolveFn = pendingResolve;
-    pendingResolve = null;
+    if (!active) return;
+    const { tick, resolve } = active;
+    active = null;
     try {
+      app.ticker.remove(tick);
       container.visible = false;
-      disposeChildren();
+      // Removal alone leaves Pixi's GraphicsContexts alive between rolls.
+      for (const child of container.removeChildren()) {
+        child.destroy({ children: true, context: true });
+      }
     } finally {
-      if (resolveFn) resolveFn();
+      resolve();
     }
   }
 
   function destroy() {
-    if (activeTick) {
-      app.ticker.remove(activeTick);
-      activeTick = null;
-    }
-    if (pendingResolve) {
-      pendingResolve();
-      pendingResolve = null;
-    }
-    container.destroy({ children: true, context: true });
+    cancel();
+    container.destroy();
   }
 
   return { play, cancel, destroy, container, setColorBlindMode, setTheme, setViewport };
 }
 
-/**
- * Create a set of animated dice.
- */
 function createDiceSet(values, colors, left, side, reducedMotion) {
   return values.map((finalValue, i) => {
     const gfx = new Graphics();

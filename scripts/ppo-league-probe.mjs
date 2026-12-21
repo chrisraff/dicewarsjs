@@ -1,22 +1,7 @@
 /**
- * PPO PFSP-league probe (ml-bot Phase 3 — Task B, step B5).
- *
- * Re-probes throughput AND decisive-rate on a **snapshot-heavy** field — the field the PFSP run
- * actually trains against once its pool fills with net-policy self-play snapshots (BC-forward
- * ~0.8 ms/move vs ~0.02–0.4 ms heuristic, [D-20]) — by driving the REAL `makeLeague` sampler
- * (`refresh → draw → runSelfPlayEpisode → recordResult → stats`). This is [D-23]'s "first live
- * exercise of the sampler". The Phase-3 throughput probe ([D-20]) ran a FIXED field and could not
- * exercise the league or measure decisive-rate; this is its snapshot-heavy successor.
- *
- * Two decisive-rates, never conflated:
- *   - **learner-relative** (PASS A, `terminateOnElimination:true` — the trainer's regime): the
- *     `league.stats().decisiveRate` the env-step budget locks against, measured under the same regime
- *     throughput is.
- *   - **global / [D-15] turtle** (PASS B, `terminateOnElimination:false`): `winner !== null` — the
- *     turtle-equilibrium alarm; reported, never used to size the budget.
- *
- * Snapshots are injected without the Python producer via re-export shims (see the core). The R-sweep
- * re-validates the reserve count against the real `count = players − 1` (default 6).
+ * Estimate throughput and decisive rates with a snapshot-heavy opponent field.
+ * Keep the learner-relative and global passes separate (D-23). Supply the
+ * training baseline CSV and confirm decisive rates with a single shared book.
  *
  * Usage (local smoke):
  *   npm run ppo:league-probe -- --opponents=ai_lookahead,ai_strategist,ai_expectimax,ai_bc,ai_defensive \
@@ -32,7 +17,8 @@
 import os from 'node:os';
 import { rmSync } from 'node:fs';
 import { join } from 'node:path';
-import { Worker } from 'node:worker_threads';
+import { numArg, parseFlags } from './lib/cli-args.mjs';
+import { fmtInt, fmtM, probeMetrics, runEpisodeShards } from './lib/ppo-probe-runner.mjs';
 import { pathToFileURL } from 'node:url';
 
 import { BC_POLICY as PPO_POLICY } from '../src/ai/ppoPolicyWeights.js';
@@ -47,14 +33,9 @@ import {
   mergeLeagueShards,
   steadyStateSec,
   projectBudget,
-  percentilesFromHist,
-  recommendMaxEdges,
-  splitEpisodes,
 } from './lib/ppo-league-probe-core.mjs';
 
 const WORKER_URL = new URL('./lib/ppo-league-probe-worker.mjs', import.meta.url);
-const MAX_EDGES_CAP = 1500; // matches the throughput probe — covers the all-pairs max + #247's ~1400 zone
-const PCTS = [50, 90, 99, 100];
 
 /** D-23's documented stand-in field. The REAL shodan launch CSV must be confirmed before locking. */
 const DEFAULT_OPPONENTS = 'ai_lookahead,ai_strategist,ai_expectimax,ai_bc,ai_defensive';
@@ -82,28 +63,9 @@ const KNOWN_FLAGS = new Set([
   'json',
 ]);
 
+export { numArg };
 export function parseArgs(argv) {
-  const opts = {};
-  for (const arg of argv) {
-    const m = /^--([^=]+)=(.*)$/.exec(arg);
-    const key = m ? m[1] : /^--/.test(arg) ? arg.slice(2) : null;
-    if (key === null) {
-      throw new Error(`Malformed argument "${arg}" — expected --key or --key=value.`);
-    }
-    if (!KNOWN_FLAGS.has(key)) {
-      throw new Error(`Unknown flag --${key}. Known: ${[...KNOWN_FLAGS].join(', ')}.`);
-    }
-    opts[key] = m ? m[2] : 'true';
-  }
-  return opts;
-}
-
-/** Parse a numeric flag, defaulting when absent and rejecting a non-finite value loudly. */
-export function numArg(opts, key, fallback) {
-  if (opts[key] === undefined) return fallback;
-  const v = Number(opts[key]);
-  if (!Number.isFinite(v)) throw new Error(`--${key}=${opts[key]} is not a finite number.`);
-  return v;
+  return parseFlags(argv, KNOWN_FLAGS, { allowBare: true });
 }
 
 /** Parse `--r-sweep=0,2,3,4` into non-negative ints; absent → `[fallback]`. */
@@ -144,216 +106,88 @@ export function assertPoolCapFitsPool(poolCap, poolSize) {
   }
 }
 
-const mixSeed = (base, w) => (base ^ ((w + 1) * 0x9e3779b1)) >>> 0;
-
-export const emptyLeagueShard = () => ({
-  elapsedMs: 0,
-  episodesRun: 0,
-  totalTurns: 0,
-  learnerDecisions: 0,
-  wins: 0,
-  eliminations: 0,
-  globalDecisive: 0,
-  hist: [],
-  overflow: 0,
-  botMs: {},
-  botCalls: {},
-  leagueStats: {
-    poolSize: 0,
-    loadedSnapshots: 0,
-    bookSize: 0,
-    decisiveGames: 0,
-    truncatedGames: 0,
-    decisiveRate: 0,
-    noSeatBeatGames: 0,
-  },
-});
-
-function runWorker(workerData) {
-  return new Promise((resolve, reject) => {
-    const worker = new Worker(WORKER_URL, { workerData });
-    let settled = false;
-    const settle =
-      fn =>
-      (...a) => {
-        if (settled) return;
-        settled = true;
-        worker.terminate();
-        fn(...a);
-      };
-    worker.once('message', settle(resolve));
-    worker.once('error', settle(reject));
-    /*
-     * A worker can die WITHOUT an 'error' event (OOM-kill, native crash, process.exit) — that emits
-     * only 'exit' with a non-zero code and would otherwise hang Promise.all forever with no diagnostic.
-     * B5's per-worker footprint (the full ~4 MB policy modules + the pool) makes a hard death plausible
-     * on a long shodan run, so fail the pass loudly instead.
-     */
-    worker.once(
-      'exit',
-      settle(code => {
-        // Reached unsettled ⇒ the worker died before posting (a successful message settles first and
-        // makes this a no-op via the `settled` guard, even though terminate() forces a non-zero exit).
-        reject(new Error(`league-probe worker exited (code ${code}) before posting a result.`));
-      })
-    );
-  });
-}
-
-/** Run one measurement pass (a single PASS A or PASS B) at a fixed R, single-thread or sharded. */
-async function runPass({
-  manifestPath,
-  leagueOpts,
-  shared,
-  episodes,
-  terminateOnElimination,
-  record,
-}) {
-  const common = {
-    manifestPath,
-    leagueOpts,
-    learner: shared.learner,
-    learnerPolicySource: shared.learnerPolicySource,
-    learnerSeat: shared.learnerSeat,
-    maxAreas: shared.maxAreas,
-    maxTurns: shared.maxTurns,
-    maxEdgesCap: MAX_EDGES_CAP,
-    terminateOnElimination,
-    record,
-    expectedSnapshots: shared.poolSize,
-  };
-
-  let shards;
-  let wallMs;
-  if (shared.workers <= 1) {
-    const t0 = performance.now();
-    shards = [
-      await runLeagueProbeShard({
-        ...common,
-        seedBase: shared.seedBase,
-        episodes,
-        prngSeed: mixSeed(shared.seedBase, 0),
-      }),
-    ];
-    wallMs = performance.now() - t0;
-  } else {
-    const sizes = splitEpisodes(episodes, shared.workers);
-    let offset = 0;
-    const t0 = performance.now();
-    const promises = sizes.map((size, w) => {
-      const seedBase = shared.seedBase + offset;
-      offset += size;
-      if (size === 0) return Promise.resolve(emptyLeagueShard());
-      return runWorker({
-        ...common,
-        seedBase,
-        episodes: size,
-        prngSeed: mixSeed(shared.seedBase, w + 1),
-      });
-    });
-    shards = await Promise.all(promises);
-    wallMs = performance.now() - t0;
-  }
+async function runPass(cfg) {
+  const { shards, wallMs } = await runEpisodeShards(cfg, runLeagueProbeShard, WORKER_URL);
   const merged = mergeLeagueShards(shards);
-
-  /*
-   * Throughput basis: STEADY-STATE per-shard loop time (cold start excluded), NOT the parent wall —
-   * see `steadyStateSec`, which carries the full rationale and is unit-tested ([B5 review must-fix]).
-   * `wallSec` is kept and reported for transparency (it bounds the steady-state number from above).
-   */
+  const { episodesRun, globalDecisive, leagueStats } = merged;
+  if (!cfg.terminateOnElimination) {
+    return { globalDecisiveRate: episodesRun ? globalDecisive / episodesRun : 0, episodesRun };
+  }
   const throughputSec = steadyStateSec(shards, wallMs);
-  const wallSec = wallMs / 1000;
-  const edge = percentilesFromHist(merged.hist, PCTS);
-  const botBreakdown = Object.keys(merged.botMs)
-    .map(base => ({
-      base,
-      totalMs: merged.botMs[base],
-      calls: merged.botCalls[base],
-      avgMs: merged.botCalls[base] ? merged.botMs[base] / merged.botCalls[base] : 0,
-    }))
-    .sort((a, b) => b.totalMs - a.totalMs);
-
+  const { stepsPerSec, gamesPerSec, botBreakdown, ...perGame } = probeMetrics(
+    merged,
+    throughputSec
+  );
+  const { decisiveRate, decisiveGames, truncatedGames, noSeatBeatGames, poolSize, bookSize } =
+    leagueStats;
   return {
-    wallSec,
+    episodesRun,
+    loadedSnapshots: leagueStats.loadedSnapshots,
+    stepsPerSec,
+    gamesPerSec,
     throughputSec,
-    episodesRun: merged.episodesRun,
-    learnerDecisions: merged.learnerDecisions,
-    stepsPerSec: merged.learnerDecisions / throughputSec,
-    gamesPerSec: merged.episodesRun / throughputSec,
-    decisionsPerGame: merged.episodesRun ? merged.learnerDecisions / merged.episodesRun : 0,
-    turnsPerGame: merged.episodesRun ? merged.totalTurns / merged.episodesRun : 0,
-    learnerWinPct: merged.episodesRun ? (100 * merged.wins) / merged.episodesRun : 0,
-    learnerElimPct: merged.episodesRun ? (100 * merged.eliminations) / merged.episodesRun : 0,
-    globalDecisiveRate: merged.episodesRun ? merged.globalDecisive / merged.episodesRun : 0,
-    leagueStats: merged.leagueStats,
-    edge,
-    overflow: merged.overflow,
-    recMaxEdges: recommendMaxEdges(edge[100]),
+    wallSec: wallMs / 1000,
+    ...projectBudget(stepsPerSec),
+    decisiveRate,
+    decisiveGames,
+    truncatedGames,
+    noSeatBeatGames,
+    ...perGame,
+    poolSize,
+    bookSize,
     botBreakdown,
   };
 }
 
-/** Run both passes for one R and assemble the per-R result. */
 async function runForR({ R, manifestPath, shared }) {
-  const leagueOpts = {
-    baselineCsv: shared.opponents,
-    count: shared.count,
-    poolCap: shared.poolCap,
-    reserveBaselines: R,
-    pfspEpsilon: shared.pfspEpsilon,
-    pfspK: shared.pfspK,
-  };
-  const shape = fieldShape(R, shared.count, shared.reserveDistinct);
-
-  // PASS A — learner-relative (the trainer's terminateOnElimination:true regime; books → stats()).
-  const passA = await runPass({
+  const { opponents, count, poolCap, pfspEpsilon, pfspK, reserveDistinct, poolSize } = shared;
+  const config = {
+    ...shared,
     manifestPath,
-    leagueOpts,
-    shared,
-    episodes: shared.episodes,
+    expectedSnapshots: poolSize,
+    leagueOpts: { baselineCsv: opponents, count, poolCap, reserveBaselines: R, pfspEpsilon, pfspK },
+  };
+  // Only the learner-relative pass contributes to the budget. Use a separate,
+  // unrecorded full-game pass to detect stalemates even after learner elimination.
+  // Keep the text-only counters separate from the JSON contract.
+  const { episodesRun, loadedSnapshots, ...passA } = await runPass({
+    ...config,
     terminateOnElimination: true,
     record: true,
   });
-  // PASS B — global / D-15 turtle (full game; not booked, to keep the regime separate).
   const passB = await runPass({
-    manifestPath,
-    leagueOpts,
-    shared,
+    ...config,
     episodes: shared.globalEpisodes,
     terminateOnElimination: false,
     record: false,
   });
-
-  const budget = projectBudget(passA.stepsPerSec);
-  return { R, shape, passA, passB, budget };
+  const result = { R, ...fieldShape(R, count, reserveDistinct), passA, passB };
+  return { result, episodesRun, loadedSnapshots };
 }
 
-// --- reporting ---
-
-const fmtInt = n => Math.round(n).toLocaleString('en-US');
-const fmtM = n => `${(n / 1e6).toFixed(2)}M`;
 const pct = x => `${(100 * x).toFixed(1)}%`;
 
-function reportR({ R, shape, passA, passB, budget }, shared) {
+function reportR({ result, episodesRun, loadedSnapshots }, shared) {
+  const { R, reserveCount, pfspCount, passA, passB } = result;
   const snap = passA.botBreakdown.find(b => b.base === 'snapshot');
   console.log(
-    `\n══ R=${R}  (reserve ${shape.reserveCount} baseline + ${shape.pfspCount} snapshot seats, ${shared.count} opponents) ══`
+    `\n══ R=${R}  (reserve ${reserveCount} baseline + ${pfspCount} snapshot seats, ${shared.count} opponents) ══`
   );
   const coldBook = shared.workers > 1 ? ' [cold-book: per-worker, see 1-worker pass]' : '';
   console.log(
     `  PASS A (learner-rel, terminateOnElim:true — trainer/budget regime):` +
       `\n    throughput:  ${fmtInt(passA.stepsPerSec)} learner-steps/s · ${passA.gamesPerSec.toFixed(1)} games/s` +
-      `  (${shared.workers} worker${shared.workers === 1 ? '' : 's'}, ${passA.episodesRun} games, steady ${passA.throughputSec.toFixed(1)}s / wall ${passA.wallSec.toFixed(1)}s incl. cold start)` +
-      `\n    budget:      12h → ${fmtM(budget.steps12h)} env-steps  →  ${budget.verdict}` +
-      `\n    decisiveRate (league.stats): ${pct(passA.leagueStats.decisiveRate)}${coldBook}` +
-      `  (decisive ${passA.leagueStats.decisiveGames} / truncated ${passA.leagueStats.truncatedGames}` +
-      `, noSeatBeat ${passA.leagueStats.noSeatBeatGames})` +
+      `  (${shared.workers} worker${shared.workers === 1 ? '' : 's'}, ${episodesRun} games, steady ${passA.throughputSec.toFixed(1)}s / wall ${passA.wallSec.toFixed(1)}s incl. cold start)` +
+      `\n    budget:      12h → ${fmtM(passA.steps12h)} env-steps  →  ${passA.verdict}` +
+      `\n    decisiveRate (league.stats): ${pct(passA.decisiveRate)}${coldBook}` +
+      `  (decisive ${passA.decisiveGames} / truncated ${passA.truncatedGames}` +
+      `, noSeatBeat ${passA.noSeatBeatGames})` +
       `\n    per episode: ${passA.decisionsPerGame.toFixed(1)} decisions · ${passA.turnsPerGame.toFixed(1)} turns` +
       `  · learner win ${passA.learnerWinPct.toFixed(1)}% / elim ${passA.learnerElimPct.toFixed(1)}%` +
-      `\n    numEdges:    p50 ${passA.edge[50]} · p90 ${passA.edge[90]} · p99 ${passA.edge[99]} · p100 ${passA.edge[100]}` +
+      `\n    numEdges:    p50 ${passA.numEdges.p50} · p90 ${passA.numEdges.p90} · p99 ${passA.numEdges.p99} · p100 ${passA.numEdges.p100}` +
       ` → MAX_EDGES ${passA.recMaxEdges}${passA.overflow ? ` ⚠ ${passA.overflow} overflow` : ''}` +
       `\n    snapshot per-move: ${snap ? `${snap.avgMs.toFixed(3)}ms (${fmtInt(snap.calls)} calls)` : 'n/a'}` +
-      `  · pool ${passA.leagueStats.poolSize} loaded ${passA.leagueStats.loadedSnapshots} book ${passA.leagueStats.bookSize}`
+      `  · pool ${passA.poolSize} loaded ${loadedSnapshots} book ${passA.bookSize}`
   );
   console.log(
     `  PASS B (global / D-15 turtle, terminateOnElim:false): decisiveRate ${pct(passB.globalDecisiveRate)}` +
@@ -440,9 +274,9 @@ async function main() {
   const results = [];
   try {
     for (const R of rValues) {
-      const r = await runForR({ R, manifestPath, shared });
-      results.push(r);
-      if (!opts.json) reportR(r, shared);
+      const run = await runForR({ R, manifestPath, shared });
+      if (opts.json) results.push(run.result);
+      else reportR(run, shared);
     }
   } finally {
     if (!opts['snapshot-dir']) rmSync(scratchDir, { recursive: true, force: true });
@@ -471,43 +305,7 @@ async function main() {
             seedBase: shared.seedBase,
           },
           cores: os.cpus().length,
-          results: results.map(r => ({
-            R: r.R,
-            reserveCount: r.shape.reserveCount,
-            pfspCount: r.shape.pfspCount,
-            passA: {
-              stepsPerSec: r.passA.stepsPerSec,
-              gamesPerSec: r.passA.gamesPerSec,
-              throughputSec: r.passA.throughputSec,
-              wallSec: r.passA.wallSec,
-              steps12h: r.budget.steps12h,
-              verdict: r.budget.verdict,
-              decisiveRate: r.passA.leagueStats.decisiveRate,
-              decisiveGames: r.passA.leagueStats.decisiveGames,
-              truncatedGames: r.passA.leagueStats.truncatedGames,
-              noSeatBeatGames: r.passA.leagueStats.noSeatBeatGames,
-              learnerWinPct: r.passA.learnerWinPct,
-              learnerElimPct: r.passA.learnerElimPct,
-              decisionsPerGame: r.passA.decisionsPerGame,
-              turnsPerGame: r.passA.turnsPerGame,
-              numEdges: {
-                p50: r.passA.edge[50],
-                p90: r.passA.edge[90],
-                p99: r.passA.edge[99],
-                p100: r.passA.edge[100],
-                mean: r.passA.edge.mean,
-              },
-              recMaxEdges: r.passA.recMaxEdges,
-              overflow: r.passA.overflow,
-              poolSize: r.passA.leagueStats.poolSize,
-              bookSize: r.passA.leagueStats.bookSize,
-              botBreakdown: r.passA.botBreakdown,
-            },
-            passB: {
-              globalDecisiveRate: r.passB.globalDecisiveRate,
-              episodesRun: r.passB.episodesRun,
-            },
-          })),
+          results,
         },
         null,
         2

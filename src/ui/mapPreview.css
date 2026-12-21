@@ -1,15 +1,18 @@
 /* Size the board last. The toolbar and action card must fit even while
    a phone browser covers part of the layout viewport. */
+.dw-replay,
 .dw-preview {
   container: preview / size;
   height: 100%;
+}
+.dw-preview {
   color: var(--ui-text);
   -webkit-font-smoothing: antialiased;
   -webkit-tap-highlight-color: transparent;
 }
 
+.replay-layout,
 .preview-layout {
-  --gap: clamp(12px, 2.7cqh, 32px);
   height: 100%;
   max-width: 1680px;
   margin: auto;
@@ -17,17 +20,23 @@
   grid-template-rows: auto minmax(0, 1fr) auto;
   grid-template-columns: minmax(0, 1fr);
   gap: var(--gap);
+}
+.preview-layout {
+  --gap: clamp(12px, 2.7cqh, 32px);
   padding: var(--gap) clamp(12px, 2.8cqw, 54px) max(20px, 4cqh, env(safe-area-inset-bottom));
   font: 750 clamp(14px, min(1.64cqw, 2.5cqh), 22px) / 1.2 var(--copy);
 }
 
+.dw-replay :is(.preview-header, .replay-deck),
 .dw-preview :is(header, .dw-preview-dock) {
   pointer-events: auto;
 }
+.dw-replay :is(.preview-back, .replay-summary, .replay-speed button),
 .dw-preview button {
   cursor: pointer;
   touch-action: manipulation;
 }
+.dw-replay :is(button, input):focus-visible,
 .dw-preview button:focus-visible,
 .dw-preview [role='alert']:focus-visible {
   outline: 3px solid var(--ui-text);
@@ -64,6 +73,7 @@
 }
 
 .preview-back,
+.dw-replay .tt-settings .dw-set-die,
 .dw-preview .tt-settings .dw-set-die {
   min-width: 44px;
   min-height: 44px;

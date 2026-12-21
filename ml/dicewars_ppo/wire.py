@@ -115,12 +115,9 @@ def expected_frame_bytes(
 def parse_frame(buf: bytes | bytearray | memoryview, *, shaped: bool = False) -> ObsFrame:
     """Parse a single frame body (NO length prefix) into an :class:`ObsFrame`.
 
-    ``shaped`` selects the dense-reward header variant ("bite G"): the env-server emits it
-    only under ``--reward-shaping`` and a :class:`~dicewars_ppo.env.DiceWarsEnv` configured
-    with a persona shaping coefficient parses with ``shaped=True``. The flag MUST match how
-    the frame was serialized — a mismatch makes the header size wrong and is caught loudly by
-    the byte-length check below (the +8-byte tail can never coincide with a different num_edges
-    for the same dims, since one edge is 36 bytes), so a misconfig fails here, never silently.
+    Select ``shaped=True`` only for the server's ``--reward-shaping`` stream.
+    Its extra eight bytes are smaller than one encoded edge, so the byte
+    count catches any mismatch between server and client header choices.
 
     Raises:
         ValueError: bad magic, an ``encodingVersion`` mismatch, or a byte length
@@ -128,46 +125,28 @@ def parse_frame(buf: bytes | bytearray | memoryview, *, shaped: bool = False) ->
     """
     buf = bytes(buf)
     header_struct = HEADER_STRUCT_SHAPED if shaped else HEADER_STRUCT
-    header_bytes = HEADER_BYTES_SHAPED if shaped else HEADER_BYTES
+    header_bytes = header_struct.size
     if len(buf) < header_bytes:
         raise ValueError(
             f"frame is {len(buf)} bytes < {header_bytes}-byte header (shaped={shaped})"
         )
 
-    delta_territory = 0.0
-    elims_by_learner = 0
-    if shaped:
-        (
-            magic,
-            encoding_version,
-            max_areas,
-            player_count,
-            num_edges,
-            active_player_id,
-            turn_number,
-            terminal,
-            winner,
-            won,
-            truncated,
-            placement,
-            delta_territory,
-            elims_by_learner,
-        ) = header_struct.unpack_from(buf, 0)
-    else:
-        (
-            magic,
-            encoding_version,
-            max_areas,
-            player_count,
-            num_edges,
-            active_player_id,
-            turn_number,
-            terminal,
-            winner,
-            won,
-            truncated,
-            placement,
-        ) = header_struct.unpack_from(buf, 0)
+    (
+        magic,
+        encoding_version,
+        max_areas,
+        player_count,
+        num_edges,
+        active_player_id,
+        turn_number,
+        terminal,
+        winner,
+        won,
+        truncated,
+        placement,
+        *reward_fields,
+    ) = header_struct.unpack_from(buf)
+    delta_territory, elims_by_learner = reward_fields if shaped else (0.0, 0)
 
     if magic != OBS_FRAME_MAGIC:
         raise ValueError(
@@ -188,24 +167,19 @@ def parse_frame(buf: bytes | bytearray | memoryview, *, shaped: bool = False) ->
             f"playerCount={player_count} numEdges={num_edges} (shaped={shaped})"
         )
 
-    off = header_bytes
+    # All features occupy one contiguous float32 block before the int32 edge
+    # indices. Copy each block once so arrays are writable and native-endian.
+    node_end = max_areas * NODE_W
+    player_end = node_end + player_count * PLAYER_W
+    board_end = player_end + BOARD_W
+    float_count = board_end + num_edges * EDGE_W
+    features = np.frombuffer(buf, dtype=F32, count=float_count, offset=header_bytes).astype(
+        np.float32
+    )
+    edge_index = np.frombuffer(buf, dtype=I32, offset=header_bytes + float_count * 4).astype(
+        np.int32
+    )
 
-    def take_f32(count: int) -> tuple[np.ndarray, int]:
-        a = np.frombuffer(buf, dtype=F32, count=count, offset=off)
-        return a, off + count * 4
-
-    def take_i32(count: int) -> tuple[np.ndarray, int]:
-        a = np.frombuffer(buf, dtype=I32, count=count, offset=off)
-        return a, off + count * 4
-
-    nodes, off = take_f32(max_areas * NODE_W)
-    players, off = take_f32(player_count * PLAYER_W)
-    board, off = take_f32(BOARD_W)
-    edges, off = take_f32(num_edges * EDGE_W)
-    edge_index, off = take_i32(num_edges * 2)
-
-    # frombuffer returns read-only views into `buf`; copy + reshape so callers
-    # (env padding, tests) get writable, independently-shaped arrays.
     return ObsFrame(
         encoding_version=encoding_version,
         max_areas=max_areas,
@@ -218,11 +192,11 @@ def parse_frame(buf: bytes | bytearray | memoryview, *, shaped: bool = False) ->
         won=won,
         truncated=truncated,
         placement=float(placement),
-        nodes=nodes.astype(np.float32).reshape(max_areas, NODE_W),
-        players=players.astype(np.float32).reshape(player_count, PLAYER_W),
-        board=board.astype(np.float32).copy(),
-        edges=edges.astype(np.float32).reshape(num_edges, EDGE_W),
-        edge_index=edge_index.astype(np.int32).reshape(num_edges, 2),
+        nodes=features[:node_end].reshape(max_areas, NODE_W),
+        players=features[node_end:player_end].reshape(player_count, PLAYER_W),
+        board=features[player_end:board_end],
+        edges=features[board_end:].reshape(num_edges, EDGE_W),
+        edge_index=edge_index.reshape(num_edges, 2),
         delta_territory=float(delta_territory),
         elims_by_learner=int(elims_by_learner),
     )

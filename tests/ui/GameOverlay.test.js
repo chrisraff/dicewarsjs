@@ -6,11 +6,12 @@ import { createGameStore } from '../../src/store/GameStore.js';
 import { GameHUD } from '../../src/ui/GameHUD.jsx';
 import { COLORBLIND_PLAYER_COLORS_CSS, PLAYER_COLORS_CSS } from '../../src/renderer/constants.js';
 import { crossroads } from '../helpers/tabletop.js';
+import { click, uiHost } from './fixtures.js';
 
-let root, store, controller, renderer, finish, endTurnForReal;
+const root = uiHost();
+let store, controller, renderer, battle, endTurnForReal;
 const find = selector => root.querySelector(selector);
 const area = id => find(`#dw-area-${id}`);
-const click = el => act(() => el.click());
 const end = () => find('.dw-end-turn');
 const roll = () => find('button[aria-describedby="dw-forecast"]');
 const prompt = () => find('.tt-status').textContent;
@@ -22,9 +23,17 @@ function set(patch) {
   act(() => store.setState(patch));
 }
 
+function holdReinforcements() {
+  const first = Promise.withResolvers();
+  renderer.animateReinforcements = vi
+    .fn()
+    .mockReturnValueOnce(first.promise)
+    .mockReturnValue(new Promise(() => {}));
+  return first.resolve;
+}
+
 beforeEach(() => {
-  root = document.createElement('div');
-  document.body.appendChild(root);
+  battle = Promise.withResolvers();
   const gameState = crossroads();
   store = createGameStore({
     gameState,
@@ -41,14 +50,7 @@ beforeEach(() => {
       clearSelectionHighlights: vi.fn(),
     },
     update: vi.fn(),
-    battle: {
-      play: vi.fn(
-        () =>
-          new Promise(resolve => {
-            finish = resolve;
-          })
-      ),
-    },
+    battle: { play: vi.fn(() => battle.promise) },
   };
   controller = createGameController(store, renderer);
   endTurnForReal = controller.endHumanTurn;
@@ -56,8 +58,6 @@ beforeEach(() => {
   act(() => render(h(GameHUD, { store, controller }), root));
 });
 afterEach(() => {
-  act(() => render(null, root));
-  root.remove();
   vi.useRealTimers();
 });
 
@@ -124,7 +124,7 @@ describe('below-board attack preview', () => {
     click(end());
     expect(controller.endHumanTurn).not.toHaveBeenCalled();
     await act(async () => {
-      finish();
+      battle.resolve();
       await Promise.resolve();
     });
     expect(renderer.update).toHaveBeenCalledOnce();
@@ -161,12 +161,15 @@ describe('below-board attack preview', () => {
     const preview = store.getState().attackPreview;
     click(find('.tt-group'));
     expect(prompt()).toContain('4 connected lands');
+    expect(find('.tt-group').getAttribute('aria-pressed')).toBe('true');
+    expect(find('.tt-player[data-target]')).toBeNull();
     expect(roll()).toBeNull();
     expect(find('.tt-guide').textContent).toBe('Clear');
     expect(find('.tt-dock .tt-clear')).toBeNull();
     click(find('.tt-clear'));
     expect(document.activeElement).toBe(area(16));
     expect(store.getState().attackPreview).toBe(preview);
+    expect(find('.tt-group').getAttribute('aria-pressed')).toBe('false');
     expect(find('.tt-chance strong').textContent).toBe('74%');
   });
 
@@ -209,6 +212,7 @@ describe('below-board attack preview', () => {
         '3',
       ]);
       expect(store.getState().attackPreview).toBe(preview);
+      expect(find('.tt-group').getAttribute('aria-pressed')).toBe('false');
       expect(find('.tt-chance strong').textContent).toBe('74%');
     }
   );
@@ -230,13 +234,7 @@ describe('below-board attack preview', () => {
 
   it('waits for the previous seat’s reinforcements without calling them the player’s', async () => {
     vi.useFakeTimers();
-    let land;
-    renderer.animateReinforcements = vi.fn(
-      () =>
-        new Promise(resolve => {
-          land = resolve;
-        })
-    );
+    const land = holdReinforcements();
     // Turn order is [0, 2, 1, 3], so Survivor (seat 3) plays just before the player.
     const { gameState: game, preferences } = store.getState();
     set({
@@ -274,13 +272,7 @@ describe('below-board attack preview', () => {
 
   it('calls the player’s own reinforcements theirs, then names the next bot’s', async () => {
     vi.useFakeTimers();
-    let land;
-    renderer.animateReinforcements = vi.fn(
-      () =>
-        new Promise(resolve => {
-          land = resolve;
-        })
-    );
+    const land = holdReinforcements();
     const { preferences } = store.getState();
     set({ preferences: { ...preferences, reducedMotion: 'off' } });
     act(() => endTurnForReal());
@@ -306,7 +298,7 @@ describe('below-board attack preview', () => {
   });
 
   it('names the reinforcing bot to a spectator', () => {
-    renderer.animateReinforcements = vi.fn(() => new Promise(() => {}));
+    holdReinforcements();
     const { gameState: game, preferences } = store.getState();
     set({
       gameState: { ...game, currentPlayerIndex: game.turnOrder.indexOf(3) },

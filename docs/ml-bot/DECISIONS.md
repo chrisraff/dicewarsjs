@@ -2262,3 +2262,16 @@ not binding — ~20M was this recipe's ceiling** (third matched-objective contin
 fine-tune BEHIND, v3 fine-tune-control TIE, this same-recipe resume TIE). Per §5, #157's
 deferred once-only matrix measurement is unblocked against the unchanged roster. Full tables:
 RESULTS 2026-07-10.
+
+---
+
+## 2026-12-20 — Implementation note on D-7 and the observation contract
+
+The gate continues to run the repository's Lookahead. Its label now reflects the last
+strategy change, `ff416ae` (#133). Reverting to the original D-7 source would change
+decisions. Check the recorded Git revision before comparing older results.
+
+Live inference uses the highest territory ID plus one, including row zero. A fixed 32-row
+limit rejected legal Large boards. Training tensors remain fixed-size, with no change to
+columns, encoding version or socket frames. The [one-off capacity comparison](https://github.com/bigintersmind/dicewarsjs/blob/5e5a70d8ff0fcb2234454b55b37c9b1025729488/scripts/_probe-capacity-arena.mjs)
+remains available with the revision that ran it.

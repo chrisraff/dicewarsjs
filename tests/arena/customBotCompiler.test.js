@@ -29,8 +29,8 @@ describe('compileCustomBot', () => {
     expect(() => compileCustomBot('if (', 'Bad Bot')).toThrow('Syntax error');
   });
 
-  it('throws on empty source', () => {
-    expect(() => compileCustomBot('', 'Empty Bot')).toThrow();
+  it.each(['', '   ', null, 42])('rejects missing or invalid source %s', source => {
+    expect(() => compileCustomBot(source, 'Empty Bot')).toThrow(/non-empty/);
   });
 
   it('throws on runtime errors', () => {

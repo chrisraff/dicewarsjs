@@ -1,5 +1,5 @@
 import { Fragment } from 'preact';
-import { useEffect, useRef } from 'preact/hooks';
+import { useMountFocus } from './hooks/navigation.js';
 import { TableIcon } from './tabletopIcons.jsx';
 import './hubs.css';
 
@@ -12,34 +12,35 @@ export const NAV_TABS = [
   { id: 'onlineLeaderboard', label: 'Leaderboard', icon: 'podium' },
 ];
 
-export function MenuScreen({ title, subtitle, children, focusTitleOnMount = false }) {
-  const titleRef = useRef(null);
-  // TopNav owns focus when present. Standalone screens can opt in here.
-  useEffect(() => {
-    if (focusTitleOnMount) titleRef.current.focus({ preventScroll: true });
-  }, []);
+const HUB_LINKS = NAV_TABS.filter(tab => tab.id !== 'title');
 
+export function MenuScreen({ title, subtitle, children }) {
   return (
     <main className="hub-main" aria-labelledby="hub-title">
       <div className="hub-page">
         <div className="hub-intro">
-          <h1 className="dw-screen-title" id="hub-title" tabIndex={-1} ref={titleRef}>
+          <h1 className="dw-screen-title" id="hub-title">
             {title}
           </h1>
           {subtitle && <p>{subtitle}</p>}
         </div>
         {children}
+        <a
+          className="hub-submit"
+          href={`${REPO_URL}/blob/master/docs/BOT_GUIDE.md#submitting-your-bot`}
+          target="_blank"
+          rel="noopener noreferrer"
+        >
+          Submit a bot on GitHub
+          <TableIcon name="external" />
+        </a>
       </div>
     </main>
   );
 }
 
 export function TopNav({ active, onNavigate, animate = true }) {
-  // The footer button has unmounted. On later tab changes, leave focus alone.
-  const activeRef = useRef(null);
-  useEffect(() => {
-    activeRef.current?.focus({ preventScroll: true });
-  }, []);
+  const activeRef = useMountFocus();
 
   return (
     <nav className={animate ? 'dw-topnav dw-topnav-drop' : 'dw-topnav'} aria-label="Game screens">
@@ -63,10 +64,9 @@ export function TopNav({ active, onNavigate, animate = true }) {
 }
 
 export function FooterNav({ onNavigate }) {
-  const links = NAV_TABS.filter(tab => tab.id !== 'title');
   return (
     <nav className="dw-footnav" aria-label="More game modes">
-      {links.map((tab, i) => (
+      {HUB_LINKS.map((tab, i) => (
         <Fragment key={tab.id}>
           {i > 0 && (
             <span className="dw-footnav-sep" aria-hidden="true">

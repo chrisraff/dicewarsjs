@@ -1,10 +1,8 @@
 """``DiceWarsEnv`` — a single-agent Gymnasium env over the Node env-server.
 
-The learner is one seat; the env-server runs the other seats in-process in Node
-and exposes only the learner's decisions to Python (see the package docstring for
-why this is single-agent, not PettingZoo AEC). One ``DiceWarsEnv`` owns one
-socket to one ``ppo-env-server.mjs`` process; a vectorized trainer
-(``SubprocVecEnv``) instantiates N of them.
+Each ``DiceWarsEnv`` owns a socket to one Node env-server. Node runs the
+opponents in-process and sends only the learner’s decisions to Python. A
+vectorized trainer (``SubprocVecEnv``) instantiates one environment per worker.
 
 **Action space** — ``Discrete(MAX_EDGES)``. A live decision has ``num_edges``
 legal entries (legal attacks + a trailing STOP); the env pads to ``MAX_EDGES``

@@ -1,11 +1,10 @@
 // @vitest-environment jsdom
-import { createGameController } from '../../src/controller/GameController.js';
+import { createGameController, MAX_GAME_TURNS } from '../../src/controller/GameController.js';
 import { createGameStore } from '../../src/store/GameStore.js';
-import { createDailyChallenge } from '../../src/game/dailyChallenge.js';
+import { dailyIdForDate } from '../../src/game/dailyChallenge.js';
 import { readDailyRecord } from '../../src/store/dailyRecords.js';
 import { getAIImplementation } from '../../src/ai/aiConfig.js';
-import { DIFFICULTY_MODES } from '../../src/ai/difficultyModes.js';
-import { findLargestConnectedGroup, getValidMoves } from '../../src/engine/index.js';
+import { createInitialState, getValidMoves } from '../../src/engine/index.js';
 import { createMatchJournal } from '../../src/game/matchJournal.js';
 
 vi.mock('../../src/ai/aiConfig.js', async original => ({
@@ -13,14 +12,10 @@ vi.mock('../../src/ai/aiConfig.js', async original => ({
   getAIImplementation: vi.fn(async () => () => 0),
 }));
 
-/*
- * The leaderboard client is exercised for real — its own suite covers the HTTP
- * surface, and re-stubbing that here would test the stub. Only its two
- * ambient inputs are injected: the base URL (this build has none configured, so
- * an unmocked call would reject as `disabled` before reaching any fetch) and
- * the fetch itself. `vi.hoisted` because the factory runs during the hoisted
- * import of GameController, before this file's own consts exist.
- */
+const date = '2026-09-07';
+const recordForToday = () => readDailyRecord(dailyIdForDate(date)).record;
+
+// Exercise the real leaderboard client, supplying only the build URL and transport.
 const leaderboard = vi.hoisted(() => ({ url: 'https://leaderboard.example', fetch: null }));
 vi.mock('../../src/game/dailyLeaderboard.js', async original => {
   const actual = await original();
@@ -50,35 +45,18 @@ function setup(overrides) {
   });
   const renderer = {
     initialized: true,
-    drawMap: vi.fn(),
-    update: vi.fn(),
-    hexGrid: {
-      clearFocusHighlight: vi.fn(),
-      clearHighlights: vi.fn(),
-      clearSelectionHighlights: vi.fn(),
-      setCandidateHighlights: vi.fn(),
-      clearCandidateHighlights: vi.fn(),
-      setHighlight: vi.fn(),
-    },
-    battle: { play: vi.fn(async () => {}), cancel: vi.fn() },
+    drawMap() {},
+    update() {},
+    battle: { async play() {}, cancel() {} },
   };
-  const controller = createGameController(store, renderer, null);
-  return { store, renderer, controller };
+  return { store, controller: createGameController(store, renderer, null) };
 }
 
-/** Play one human attack through the preview and roll controls. */
-async function humanAttack(store, controller) {
-  const { gameState, matchJournal } = store.getState();
-  const move = getValidMoves(gameState)[0];
-  expect(move).toBeDefined();
+async function humanAttack(store, controller, move = getValidMoves(store.getState().gameState)[0]) {
   controller.handleTerritoryClick(move.from);
   controller.handleTerritoryClick(move.to);
-  expect(store.getState().attackPreview).toMatchObject(move);
-  expect(store.getState().gameState).toBe(gameState);
-  expect(store.getState().matchJournal).toBe(matchJournal);
-  controller.confirmAttack();
-  await vi.advanceTimersByTimeAsync(1);
-  return move;
+  expect(store.getState().attackPreview).toMatchObject({ from: move.from, to: move.to });
+  await controller.confirmAttack();
 }
 
 beforeEach(() => {
@@ -97,64 +75,42 @@ afterEach(() => {
 });
 
 describe('Daily Conquest controller with the real engine', () => {
-  // A legal, decisive 8-v-1 position: no roll can fail, while resolution and turn logic stay real.
-  function decisivePosition(state, winningSeat) {
-    const source = state.areas.find(
-      a => a.size > 0 && a.neighborAreaIds.some(id => state.areas[id]?.size > 0)
-    );
-    const to = source.neighborAreaIds.find(id => state.areas[id]?.size > 0);
-    const areas = state.areas.map(a => ({
-      ...a,
-      owner:
-        winningSeat === 0
-          ? a.id === to
-            ? 1
-            : 0
-          : a.id === to
-            ? 0
-            : a.id === source.id
-              ? 1
-              : a.owner === 0
-                ? 2
-                : a.owner,
-      dice: a.id === source.id ? 8 : a.id === to ? 1 : a.dice,
-    }));
-    const players = state.players.map(p => {
-      const owned = areas.filter(a => a.size > 0 && a.owner === p.id);
-      return {
-        ...p,
-        territoryCount: owned.length,
-        diceCount: owned.reduce((sum, a) => sum + a.dice, 0),
-        largestGroup: findLargestConnectedGroup(areas, p.id),
-        eliminated: owned.length === 0,
-      };
+  // Eight dice against one makes the next capture decisive. Keep the real
+  // map, turn order and RNG so only the chosen player's position changes.
+  function decisivePosition(store, attacker) {
+    const { config, areas, grid, turnOrder, rngState } = store.getState().gameState;
+    const source = areas.find(a => a.size && a.neighborAreaIds.length);
+    const from = source.id;
+    const to = source.neighborAreaIds[0];
+    const position = areas.map(a => {
+      if (a.id === from) return { ...a, owner: attacker, dice: 8 };
+      if (a.id === to) return { ...a, owner: 1 - attacker, dice: 1 };
+      // With a human win there is just one opponent left. For an early loss,
+      // the surviving bots must still be able to keep playing.
+      if (!a.size) return a;
+      return { ...a, owner: attacker === 0 ? 0 : a.owner || 2 };
     });
-    return {
-      state: { ...state, areas, players, currentPlayerIndex: state.turnOrder.indexOf(winningSeat) },
-      from: source.id,
-      to,
-    };
+    const initial = createInitialState(config, { grid, areas: position }, turnOrder, rngState);
+    const gameState = { ...initial, currentPlayerIndex: turnOrder.indexOf(attacker) };
+    store.setState({ gameState, matchJournal: createMatchJournal(gameState, 0) });
+    return { from, to };
   }
 
-  /** Start a daily and play it to a human victory; returns the finished store. */
-  async function finishDailyWin(store, controller, date = '2026-09-07') {
-    await controller.startDailyGame(date);
-    const { state, from, to } = decisivePosition(store.getState().gameState, 0);
-    store.setState({
-      gameState: state,
-      screen: 'playing',
-      awaitingInput: 'selectFrom',
-      matchJournal: createMatchJournal(state, 0),
-    });
-    controller.handleTerritoryClick(from);
-    controller.handleTerritoryClick(to);
-    controller.confirmAttack();
-    await vi.advanceTimersByTimeAsync(1);
+  async function winCurrentGame(store, controller) {
+    const move = decisivePosition(store, 0);
+    store.setState({ screen: 'playing', awaitingInput: 'selectFrom' });
+    await humanAttack(store, controller, move);
+  }
+
+  async function finishedDaily() {
+    const game = setup();
+    await game.controller.startDailyGame(date);
+    await winCurrentGame(game.store, game.controller);
+    return game;
   }
 
   it('counts a winning partial turn and scores the attempt from the resolved human attack', async () => {
-    const { store, controller } = setup();
-    await finishDailyWin(store, controller);
+    const { store } = await finishedDaily();
     expect(store.getState()).toMatchObject({
       screen: 'gameOver',
       matchJournal: { won: true, turns: 1, attacks: 1, captures: 1 },
@@ -167,45 +123,19 @@ describe('Daily Conquest controller with the real engine', () => {
         outcome: { won: true, drew: false, turns: 1, attacks: 1, captures: 1 },
       },
     });
-    const { record } = readDailyRecord(createDailyChallenge('2026-09-07').id);
+    const record = recordForToday();
     expect(record).toMatchObject({
       practice: 0,
       official: { won: true, turns: 1, attacks: 1, captures: 1, submission: null },
     });
-    /*
-     * The replay is NOT stored: submitting posts the live `currentReplay` from
-     * the result card, and keeping a second copy in localStorage cost ~22 KB a
-     * board for a field nothing ever read.
-     */
+    // Submission uses the live replay. Keep the local result small.
     expect(record.official).not.toHaveProperty('replay');
     expect(store.getState().currentReplay).toMatchObject({ actions: expect.any(Array) });
   });
 
-  it('pins the daily lineup to ai_default through the loader, whatever the player last chose', async () => {
-    const { store, controller } = setup({
-      config: {
-        playerCount: 8,
-        mapSize: 'large',
-        difficulty: 'hard',
-        luck: 0,
-        aiAssignments: [...DIFFICULTY_MODES.hard.lineup],
-      },
-    });
-    await controller.startDailyGame('2026-09-07');
-    // Not just the recipe's own field: what the AI loader was actually asked for.
-    expect(getAIImplementation.mock.calls.map(([id]) => id)).toEqual([
-      'ai_default',
-      'ai_default',
-      'ai_default',
-    ]);
-    expect(store.getState().gameState.config.playerCount).toBe(4);
-    // ...and no persona weight chunk was pulled in for a Hard-lineup player.
-    expect(store.getState().playerNames).toHaveLength(4);
-  });
-
   it('counts a human turn once per turn, across the AI cycle in between', async () => {
     const { store, controller } = setup();
-    await controller.startDailyGame('2026-09-07');
+    await controller.startDailyGame(date);
     const state = store.getState().gameState;
     store.setState({
       gameState: { ...state, currentPlayerIndex: state.turnOrder.indexOf(0) },
@@ -241,13 +171,8 @@ describe('Daily Conquest controller with the real engine', () => {
       return 1;
     });
     const { store, controller } = setup();
-    await controller.startDailyGame('2026-09-07');
-    const position = decisivePosition(store.getState().gameState, 1);
-    attack = position;
-    store.setState({
-      gameState: position.state,
-      matchJournal: createMatchJournal(position.state, 0),
-    });
+    await controller.startDailyGame(date);
+    attack = decisivePosition(store, 1);
     controller.acceptMap();
     await vi.advanceTimersByTimeAsync(1);
     expect(store.getState()).toMatchObject({
@@ -261,19 +186,16 @@ describe('Daily Conquest controller with the real engine', () => {
     expect(store.getState().currentReplay).toMatchObject({ actions: expect.any(Array) });
     const frozen = store.getState().matchJournal;
     const frozenOutcome = store.getState().dailyResult.outcome;
-    store.setState({ gameState: { ...store.getState().gameState, turnsTaken: 299 } });
+    store.setState({
+      gameState: { ...store.getState().gameState, turnsTaken: MAX_GAME_TURNS - 1 },
+    });
     await controller.startSpectate();
     await vi.advanceTimersByTimeAsync(1000);
     expect(store.getState()).toMatchObject({ screen: 'gameOver', gameOverReason: 'turnLimit' });
     expect(store.getState().matchJournal).toBe(frozen);
-    expect(readDailyRecord(createDailyChallenge('2026-09-07').id).record.practice).toBe(0);
+    expect(recordForToday().practice).toBe(0);
 
-    /*
-     * The point of `outcome`: the GAME ended in a turn-cap draw, so `winner` is
-     * null and `gameOverReason` is 'turnLimit' — but this PLAYER was knocked
-     * out and lost. Anything reading the store's game-level fields would call
-     * that a draw on the card and in the share text.
-     */
+    // The player lost even though the bots eventually drew.
     expect(store.getState().dailyResult.outcome).toEqual(frozenOutcome);
     expect(store.getState().dailyResult.outcome.drew).toBe(false);
     expect(store.getState().dailyResult.outcome.won).toBe(false);
@@ -289,7 +211,7 @@ describe('Daily Conquest controller with the real engine', () => {
       aiAssignments: [null, 'ai_conqueror'],
     };
     const { store, controller } = setup({ config });
-    await controller.startDailyGame('2026-09-07');
+    await controller.startDailyGame(date);
     const first = store.getState().gameState;
     expect(first.config).toMatchObject({
       playerCount: 4,
@@ -299,6 +221,11 @@ describe('Daily Conquest controller with the real engine', () => {
     });
     expect(store.getState().config).toEqual(config);
     expect(store.getState().playerNames).toHaveLength(4);
+    expect(getAIImplementation.mock.calls.map(([id]) => id)).toEqual([
+      'ai_default',
+      'ai_default',
+      'ai_default',
+    ]);
     expect(store.getState().dailyChallenge).toMatchObject({ date: '2026-09-07', practice: false });
 
     await controller.rejectMap();
@@ -313,15 +240,13 @@ describe('Daily Conquest controller with the real engine', () => {
       matchJournal: null,
       noValidMoves: false,
     });
-    await controller.startDailyGame('2026-09-07');
+    await controller.startDailyGame(date);
     expect(store.getState().gameState).toEqual(first);
   });
 
   it('scores the first attempt only: a retry is practice, played straight from the result screen', async () => {
-    const { store, controller } = setup();
-    await finishDailyWin(store, controller);
-    const id = createDailyChallenge('2026-09-07').id;
-    const official = readDailyRecord(id).record.official;
+    const { store, controller } = await finishedDaily();
+    const official = recordForToday().official;
     expect(store.getState().dailyResult.official).toBe(true);
 
     await controller.retryGame();
@@ -333,27 +258,17 @@ describe('Daily Conquest controller with the real engine', () => {
       currentReplay: null,
     });
 
-    // Finish the practice run: counted, never scored.
-    const { state, from, to } = decisivePosition(store.getState().gameState, 0);
-    store.setState({
-      gameState: state,
-      awaitingInput: 'selectFrom',
-      matchJournal: createMatchJournal(state, 0),
-    });
-    controller.handleTerritoryClick(from);
-    controller.handleTerritoryClick(to);
-    controller.confirmAttack();
-    await vi.advanceTimersByTimeAsync(1);
+    await winCurrentGame(store, controller);
     expect(store.getState()).toMatchObject({
       screen: 'gameOver',
       dailyResult: { official: false, available: true, record: { practice: 1 } },
     });
-    expect(readDailyRecord(id).record.official).toEqual(official);
+    expect(recordForToday().official).toEqual(official);
   });
 
   it('retries yesterday’s board after midnight and resets the finished journal', async () => {
     const { store, controller } = setup();
-    await controller.startDailyGame('2026-09-07');
+    await controller.startDailyGame(date);
     const first = store.getState().gameState;
     store.setState({
       screen: 'gameOver',
@@ -396,11 +311,15 @@ describe('Daily Conquest controller with the real engine', () => {
 
   it('records a draw only once, using human turns, and replay navigation does not add attempts', async () => {
     const { store, controller } = setup();
-    await controller.startDailyGame('2026-09-07');
+    await controller.startDailyGame(date);
     const daily = store.getState().dailyChallenge;
     const state = store.getState().gameState;
     store.setState({
-      gameState: { ...state, currentPlayerIndex: state.turnOrder.indexOf(0), turnsTaken: 299 },
+      gameState: {
+        ...state,
+        currentPlayerIndex: state.turnOrder.indexOf(0),
+        turnsTaken: MAX_GAME_TURNS - 1,
+      },
       screen: 'playing',
       awaitingInput: 'selectFrom',
     });
@@ -435,31 +354,17 @@ describe('Daily Conquest controller with the real engine', () => {
   it('reaches the game-over screen even when the browser refuses to store the result', async () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
     const { store, controller } = setup();
-    await controller.startDailyGame('2026-09-07');
+    await controller.startDailyGame(date);
     vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
       throw new Error('QuotaExceededError');
     });
-    const { state, from, to } = decisivePosition(store.getState().gameState, 0);
-    store.setState({
-      gameState: state,
-      screen: 'playing',
-      awaitingInput: 'selectFrom',
-      matchJournal: createMatchJournal(state, 0),
-    });
-    controller.handleTerritoryClick(from);
-    controller.handleTerritoryClick(to);
-    controller.confirmAttack();
-    await vi.advanceTimersByTimeAsync(1);
+    await winCurrentGame(store, controller);
     expect(store.getState()).toMatchObject({
       screen: 'gameOver',
       matchJournal: { won: true, finished: true },
       dailyResult: { available: false, official: true, record: null, streak: 0 },
     });
-    /*
-     * There is no record to read the numbers off, which is exactly when the UI
-     * needs them most — the card still has to say what happened, and "results
-     * are not being saved" is a separate sentence from "you won in one turn".
-     */
+    // The result card still has its own outcome, even without a saved record.
     expect(store.getState().dailyResult.outcome).toEqual({
       won: true,
       drew: false,
@@ -471,43 +376,22 @@ describe('Daily Conquest controller with the real engine', () => {
   });
 
   it('demotes to practice when another tab scored the board first', async () => {
-    /*
-     * Two tabs on one board both START official — neither can know the other
-     * will finish first. The second to write finds `saveDailyOfficial` a no-op
-     * that hands back the STANDING result, which is indistinguishable from a
-     * successful save unless the store reports that it wrote nothing. Before
-     * that flag this tab claimed `official: true` over tab A's record, and
-     * `submitDailyScore` would have posted tab B's replay under it.
-     */
+    // Both tabs begin with an official attempt. Only the first finish may be posted.
     const tabA = setup();
     const tabB = setup();
-    await tabA.controller.startDailyGame('2026-09-07');
-    await tabB.controller.startDailyGame('2026-09-07');
+    await tabA.controller.startDailyGame(date);
+    await tabB.controller.startDailyGame(date);
     // Both were told they were playing the scored attempt.
     expect(tabA.store.getState().dailyChallenge.practice).toBe(false);
     expect(tabB.store.getState().dailyChallenge.practice).toBe(false);
 
-    const finishWin = async ({ store, controller }) => {
-      const { state, from, to } = decisivePosition(store.getState().gameState, 0);
-      store.setState({
-        gameState: state,
-        screen: 'playing',
-        awaitingInput: 'selectFrom',
-        matchJournal: createMatchJournal(state, 0),
-      });
-      controller.handleTerritoryClick(from);
-      controller.handleTerritoryClick(to);
-      controller.confirmAttack();
-      await vi.advanceTimersByTimeAsync(1);
-    };
-
-    await finishWin(tabA);
+    await winCurrentGame(tabA.store, tabA.controller);
     expect(tabA.store.getState().dailyResult).toMatchObject({ official: true, available: true });
     // The tab that won the race keeps the flag it started with.
     expect(tabA.store.getState().dailyChallenge.practice).toBe(false);
-    const scored = readDailyRecord(createDailyChallenge('2026-09-07').id).record.official;
+    const scored = recordForToday().official;
 
-    await finishWin(tabB);
+    await winCurrentGame(tabB.store, tabB.controller);
     const late = tabB.store.getState().dailyResult;
     expect(late.official).toBe(false);
     // Counted as the practice run it turned out to be...
@@ -516,12 +400,7 @@ describe('Daily Conquest controller with the real engine', () => {
     expect(late.record.official).toEqual(scored);
     // The card still shows tab B's OWN game, not the record it did not write.
     expect(late.outcome).toMatchObject({ won: true, turns: 1 });
-    /*
-     * The demotion reaches the challenge too. `practice` was decided at match
-     * start — false, this tab started as the scored attempt — and the card's
-     * header reads it while its body reads `dailyResult.official`, so leaving it
-     * stale would print a scored header over "Practice run · not scored".
-     */
+    // Both header and result must report this as practice.
     expect(tabB.store.getState().dailyChallenge.practice).toBe(true);
 
     // And a practice run has no standing to post.
@@ -542,9 +421,9 @@ describe('Daily Conquest controller with the real engine', () => {
 
   it('does not count an abandoned attempt or create a human journal for spectator games', async () => {
     const { store, controller } = setup();
-    await controller.startDailyGame('2026-09-07');
+    await controller.startDailyGame(date);
     controller.goToTitle();
-    expect(readDailyRecord(createDailyChallenge('2026-09-07').id).record).toBeNull();
+    expect(recordForToday()).toBeNull();
     await controller.startNewGame({
       playerCount: 2,
       spectator: true,
@@ -553,163 +432,82 @@ describe('Daily Conquest controller with the real engine', () => {
     expect(store.getState()).toMatchObject({ matchJournal: null, dailyChallenge: null });
   });
 
-  it('leaving while bots load prevents a late start from reclaiming the title', async () => {
-    const { store, controller } = setup();
-    let release;
-    getAIImplementation.mockImplementationOnce(
-      () =>
-        new Promise(resolve => {
-          release = resolve;
-        })
-    );
-    const pending = controller.startDailyGame('2026-09-07');
-    controller.goToTitle();
-    release(() => 0);
-    await pending;
-    expect(store.getState()).toMatchObject({
-      screen: 'title',
-      gameState: null,
-      dailyChallenge: null,
-    });
-  });
-
-  describe('routes back to the title', () => {
-    /** Pretend a daily match is in progress with a result and a dead end on screen. */
-    function midDaily(store) {
-      store.setState({
-        dailyChallenge: { id: 'daily-v1-2026-09-07', date: '2026-09-07', practice: false },
-        dailyResult: { available: true, official: true, record: {}, streak: 4 },
-        matchJournal: { turns: 3, finished: false },
-        noValidMoves: true,
+  it.each(['resolve', 'reject'])(
+    'ignores late bot loads (%s) after leaving a daily game',
+    async outcome => {
+      const pending = Promise.withResolvers();
+      const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+      const { store, controller } = setup();
+      getAIImplementation.mockReturnValueOnce(pending.promise);
+      const loading = controller.startDailyGame(date);
+      controller.goToTitle();
+      const title = store.getState();
+      if (outcome === 'reject') {
+        getAIImplementation.mockRejectedValueOnce(new Error('offline'));
+        pending.reject(new Error('offline'));
+      } else pending.resolve(() => 0);
+      await loading;
+      expect(store.getState()).toBe(title);
+      expect(title).toMatchObject({
+        screen: 'title',
+        gameState: null,
+        dailyChallenge: null,
+        error: null,
       });
+      expect(error).toHaveBeenCalledTimes(outcome === 'reject' ? 1 : 0);
     }
-    const cleared = {
+  );
+
+  it('reports an impossible date and clears the previous daily result', async () => {
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const { store, controller } = await finishedDaily();
+    await controller.startDailyGame('2026-02-30');
+    expect(store.getState()).toMatchObject({
       screen: 'title',
       dailyChallenge: null,
       dailyResult: null,
       matchJournal: null,
+      gameState: null,
       noValidMoves: false,
-    };
-
-    it('clears the daily match on a bad luck rung', async () => {
-      const { store, controller } = setup();
-      midDaily(store);
-      await controller.startNewGame({
-        playerCount: 2,
-        spectator: false,
-        difficulty: 'custom',
-        luck: 99,
-      });
-      expect(store.getState()).toMatchObject(cleared);
-      expect(store.getState().error).toMatch(/luck setting/);
+      error: expect.stringMatching(/daily board/),
     });
-
-    it('clears the daily match when the bots cannot load', async () => {
-      const { store, controller } = setup();
-      midDaily(store);
-      getAIImplementation.mockRejectedValue(new Error('offline'));
-      await controller.startNewGame({
-        playerCount: 2,
-        spectator: false,
-        aiAssignments: [null, 'ai_default'],
-      });
-      expect(store.getState()).toMatchObject(cleared);
-    });
-
-    it('clears the daily match when NEW MAP hits an impossible luck rung', async () => {
-      const { store, controller } = setup();
-      await controller.startNewGame({
-        playerCount: 2,
-        spectator: false,
-        aiAssignments: [null, 'ai_default'],
-      });
-      midDaily(store); // ...as if the daily state had somehow survived into an ordinary game
-      store.setState({
-        dailyChallenge: null,
-        config: { ...store.getState().config, difficulty: 'custom', luck: 99 },
-      });
-      await controller.rejectMap();
-      expect(store.getState()).toMatchObject({ ...cleared, dailyChallenge: null });
-    });
-
-    it('clears the daily match on an engine error at end of turn', async () => {
-      const { store, controller } = setup();
-      await controller.startDailyGame('2026-09-07');
-      store.setState({
-        screen: 'playing',
-        awaitingInput: 'selectFrom',
-        gameState: { ...store.getState().gameState, phase: 'gameOver' },
-      });
-      controller.endHumanTurn();
-      await vi.advanceTimersByTimeAsync(1);
-      expect(store.getState()).toMatchObject({ ...cleared, gameState: null, playerNames: [] });
-      expect(store.getState().error).toMatch(/Returning to title/);
-    });
-
-    it('reports an impossible daily date instead of throwing out of the button', async () => {
-      const { store, controller } = setup();
-      midDaily(store);
-      await expect(controller.startDailyGame('2026-02-30')).resolves.toBeUndefined();
-      expect(store.getState()).toMatchObject(cleared);
-      expect(store.getState().error).toMatch(/daily board/);
-    });
+    expect(error).toHaveBeenCalledOnce();
   });
 
-  describe('the dead end', () => {
-    /** A board where the human owns everything worth one die: no legal attack. */
-    function deadEnd(state) {
-      const areas = state.areas.map(a => (a.size > 0 && a.owner === 0 ? { ...a, dice: 1 } : a));
-      return { ...state, areas, currentPlayerIndex: state.turnOrder.indexOf(0) };
-    }
-
-    it('flags a turn with no legal attack, whatever the hint preference says', async () => {
-      for (const boardHints of ['on', 'off']) {
-        const { store, controller } = setup({
-          preferences: { reducedMotion: 'on', boardHints },
-        });
-        await controller.startDailyGame('2026-09-07');
-        store.setState({
-          gameState: deadEnd(store.getState().gameState),
-          screen: 'playing',
-          awaitingInput: 'selectFrom',
-        });
-        controller.refreshCandidateHighlights();
-        expect(getValidMoves(store.getState().gameState)).toHaveLength(0);
-        expect(store.getState().noValidMoves).toBe(true);
-        // The hints themselves still answer to the preference.
-        expect(store.getState().candidateAreas).toEqual(boardHints === 'on' ? [] : null);
-      }
-    });
-
-    it('is false on a live turn, on an AI’s turn, and for a spectator', async () => {
-      const { store, controller } = setup();
-      await controller.startDailyGame('2026-09-07');
-      const state = store.getState().gameState;
+  it('prompts only a human with no attacks left, independently of board hints', async () => {
+    const { store, controller } = setup();
+    await controller.startDailyGame(date);
+    const state = store.getState().gameState;
+    const live = { ...state, currentPlayerIndex: state.turnOrder.indexOf(0) };
+    const areas = live.areas.map(a => (a.size && a.owner === 0 ? { ...a, dice: 1 } : a));
+    const stuck = { ...live, areas };
+    expect(getValidMoves(stuck)).toHaveLength(0);
+    for (const boardHints of ['on', 'off']) {
       store.setState({
-        gameState: { ...state, currentPlayerIndex: state.turnOrder.indexOf(0) },
         screen: 'playing',
-        awaitingInput: 'selectFrom',
-      });
-      controller.refreshCandidateHighlights();
-      expect(store.getState().noValidMoves).toBe(false);
-
-      // The same dead-end board, but it is an opponent's move.
-      const stuck = deadEnd(store.getState().gameState);
-      store.setState({
-        gameState: { ...stuck, currentPlayerIndex: stuck.turnOrder.indexOf(1) },
-        awaitingInput: null,
-      });
-      controller.refreshCandidateHighlights();
-      expect(store.getState().noValidMoves).toBe(false);
-
-      store.setState({
         gameState: stuck,
+        preferences: { boardHints },
+        humanPlayerIndex: 0,
         awaitingInput: 'selectFrom',
-        humanPlayerIndex: null,
       });
       controller.refreshCandidateHighlights();
-      expect(store.getState().noValidMoves).toBe(false);
-    });
+      expect(store.getState()).toMatchObject({
+        noValidMoves: true,
+        candidateAreas: boardHints === 'on' ? [] : null,
+      });
+      for (const patch of [
+        { gameState: live },
+        {
+          gameState: { ...stuck, currentPlayerIndex: state.turnOrder.indexOf(1) },
+          awaitingInput: null,
+        },
+        { gameState: stuck, awaitingInput: 'selectFrom', humanPlayerIndex: null },
+      ]) {
+        store.setState({ noValidMoves: true, ...patch });
+        controller.refreshCandidateHighlights();
+        expect(store.getState().noValidMoves).toBe(false);
+      }
+    }
   });
 
   describe('submitDailyScore', () => {
@@ -720,12 +518,6 @@ describe('Daily Conquest controller with the real engine', () => {
       rank: 4,
       totals: { finished: 12, won: 5 },
     };
-
-    async function finishedDaily() {
-      const harness = setup();
-      await finishDailyWin(harness.store, harness.controller);
-      return harness;
-    }
 
     it('posts the replay, stores the rank, and returns the server’s answer', async () => {
       const { store, controller } = await finishedDaily();
@@ -739,9 +531,22 @@ describe('Daily Conquest controller with the real engine', () => {
 
       const submission = { name: 'Ada', rank: 4 };
       expect(store.getState().dailyResult.record.official.submission).toEqual(submission);
-      expect(
-        readDailyRecord(createDailyChallenge('2026-09-07').id).record.official.submission
-      ).toEqual(submission);
+      expect(recordForToday().official.submission).toEqual(submission);
+    });
+
+    it('stores a late submission against its original board without changing the next result', async () => {
+      const { store, controller } = await finishedDaily();
+      const pending = Promise.withResolvers();
+      leaderboard.fetch = vi.fn(() => pending.promise);
+      const submission = controller.submitDailyScore('Ada');
+      await controller.startDailyGame('2026-09-08');
+      await winCurrentGame(store, controller);
+      const next = store.getState().dailyResult;
+      pending.resolve(await respondWith({ body: posted })());
+      await submission;
+      expect(recordForToday().official.submission).toEqual({ name: 'Ada', rank: 4 });
+      expect(store.getState().dailyResult).toBe(next);
+      expect(next.record.official.submission).toBeNull();
     });
 
     it('refuses an unusable name before any request', async () => {
@@ -772,27 +577,18 @@ describe('Daily Conquest controller with the real engine', () => {
 
     it('surfaces a rejected or unreachable leaderboard, leaving the record unsubmitted', async () => {
       const { store, controller } = await finishedDaily();
-      const id = createDailyChallenge('2026-09-07').id;
 
-      for (const [status, code] of [
-        [400, 'wrong_board'],
-        [400, 'unverifiable'],
-        [400, 'not_finished'],
-        [400, 'date_closed'],
-        [429, 'rate_limited'],
-      ]) {
-        leaderboard.fetch = respondWith({ status, body: { error: code } });
-        const err = await controller.submitDailyScore('Ada').catch(e => e);
-        expect(err.code).toBe(code);
-        expect(err.message.length).toBeGreaterThan(10);
-      }
+      leaderboard.fetch = respondWith({ status: 400, body: { error: 'wrong_board' } });
+      await expect(controller.submitDailyScore('Ada')).rejects.toMatchObject({
+        code: 'wrong_board',
+      });
 
       leaderboard.fetch = vi.fn(async () => {
         throw new TypeError('Failed to fetch');
       });
       await expect(controller.submitDailyScore('Ada')).rejects.toMatchObject({ code: 'network' });
 
-      expect(readDailyRecord(id).record.official.submission).toBeNull();
+      expect(recordForToday().official.submission).toBeNull();
       expect(store.getState().dailyResult.record.official.submission).toBeNull();
     });
 

@@ -1,105 +1,87 @@
-/*
- * The competition worker loads bots on demand, so a run downloads only the
- * policy nets it seats (#223). Each mocked weight module throws on import: a
- * static import anywhere on the worker's path, or a loader that reaches for the
- * wrong net, fails these tests.
- */
-vi.mock('../../src/ai/bcPolicyWeights.js', () => {
-  throw new Error('The BC evaluation model must stay out of browser matches');
-});
-vi.mock('../../src/ai/ppoPolicyWeights.js', () => {
-  throw new Error('The PPO evaluation model must stay out of browser matches');
-});
-vi.mock('../../src/ai/conquerorPolicyWeights.js', () => {
-  throw new Error('Conqueror was not seated');
-});
-vi.mock('../../src/ai/blitzPolicyWeights.js', () => {
-  throw new Error('Blitz was not seated');
-});
-vi.mock('../../src/ai/survivorPolicyWeights.js', () => {
-  throw new Error('Survivor was not seated');
+import { COMPETITIVE_ROSTER } from '../../src/arena/competitiveRoster.js';
+import { runCompetition } from '../../src/arena/competition.js';
+import { loadCompetitiveBots } from '../../src/arena/competitiveBots.js';
+
+// A mock fails the same way a missing chunk would, before the match can start.
+const imports = vi.hoisted(() =>
+  vi.fn(name => {
+    if (name !== 'decoder') throw new Error(`Failed to download ${name}`);
+  })
+);
+vi.mock('../../src/ai/bcPolicyWeights.js', () => imports('BC'));
+vi.mock('../../src/ai/ppoPolicyWeights.js', () => imports('PPO'));
+vi.mock('../../src/ai/blitzPolicyWeights.js', () => imports('Blitz'));
+vi.mock('../../src/ai/conquerorPolicyWeights.js', () => imports('Conqueror'));
+vi.mock('../../src/ai/survivorPolicyWeights.js', () => imports('Survivor'));
+vi.mock('../../src/ai/unpackPolicyWeights.js', async importOriginal => {
+  imports('decoder');
+  return importOriginal();
 });
 
-const roster = async () =>
-  (await import('../../src/arena/competitiveRoster.js')).COMPETITIVE_ROSTER;
-const entries = async (...ids) => (await roster()).filter(bot => ids.includes(bot.id));
+const entry = id => COMPETITIVE_ROSTER.find(bot => bot.id === id);
+const request = { mode: 'arena', botIds: ['ai_default', 'ai_lookahead'], games: 1, baseSeed: 7 };
 
-describe('competition bot loading', () => {
-  it('runs Default against Lookahead without loading a persona net', async () => {
-    const { runCompetition } = await import('../../src/arena/competition.js');
-    const result = await runCompetition({
-      mode: 'arena',
-      botIds: ['ai_default', 'ai_lookahead'],
-      games: 1,
-      baseSeed: 7,
+afterEach(() => {
+  vi.restoreAllMocks();
+  imports.mockClear();
+});
+
+it('runs a match with no policy or decoder downloads', async () => {
+  const result = await runCompetition(request);
+  expect(result).toMatchObject({ totalGames: 1, failedGames: 0, flagged: [] });
+  expect(imports).not.toHaveBeenCalled();
+});
+
+it('validates the entire request before loading any selected model', async () => {
+  const botIds = ['ai_conqueror', 'ai_default'];
+  await expect(runCompetition({ ...request, botIds, mode: 'bad' })).rejects.toThrow(/format/);
+  await expect(runCompetition({ ...request, botIds, games: 0 })).rejects.toThrow(/game count/);
+  expect(imports).not.toHaveBeenCalled();
+});
+
+it.each(['Conqueror', 'Blitz', 'Survivor'])(
+  'loads only the model seated for %s and keeps the failure cause',
+  async name => {
+    const botIds = [`ai_${name.toLowerCase()}`, 'ai_default'];
+    const progress = vi.fn();
+    await expect(runCompetition({ ...request, botIds }, progress)).rejects.toMatchObject({
+      message: expect.stringContaining(`Couldn’t load ${name}. Reload`),
+      cause: expect.any(Error),
     });
-    expect(result.totalGames + result.failedGames).toBe(1);
-    expect(result.bots.map(bot => bot.name).sort()).toEqual(['Default', 'Lookahead']);
-  });
+    expect(imports.mock.calls.flat().filter(id => id !== 'decoder')).toEqual([name]);
+    expect(progress).not.toHaveBeenCalled();
+  }
+);
 
-  // Every persona net throws here, so a seated persona's load fails, naming the
-  // one net it reached for. Vitest wraps a throwing mock factory one level up.
-  it.each([
-    ['ai_conqueror', 'Conqueror'],
-    ['ai_blitz', 'Blitz'],
-    ['ai_survivor', 'Survivor'],
-  ])('reaches only for its own net when %s is seated', async (id, name) => {
-    const { loadCompetitiveBots } = await import('../../src/arena/competitiveBots.js');
-    await expect(loadCompetitiveBots(await entries(id))).rejects.toMatchObject({
-      cause: { message: `${name} was not seated` },
-    });
-  });
+it('retries failed loads, keeps caller order and shares successful bindings', async () => {
+  vi.resetModules();
+  const { modernBots, loadCompetitiveBots: load } = await import(
+    '../../src/arena/competitiveBots.js'
+  );
+  const bot = entry('ai_blitz');
+  const cause = new TypeError('Failed to fetch dynamically imported module');
+  const fn = vi.fn();
+  const loader = vi.spyOn(modernBots, bot.id).mockRejectedValueOnce(cause).mockResolvedValue(fn);
+  await expect(load([bot])).rejects.toMatchObject({ cause });
+  const [first, second] = await load([entry('ai_default'), bot]);
+  expect(first.id).toBe('ai_default');
+  expect(second.fn).toBe(fn);
+  expect((await load([bot]))[0]).toBe(second);
+  expect(loader).toHaveBeenCalledTimes(2);
+});
 
-  it('asks the player to reload when a seated bot fails to load', async () => {
-    const { runCompetition } = await import('../../src/arena/competition.js');
-    const run = runCompetition({
-      mode: 'arena',
-      botIds: ['ai_conqueror', 'ai_default'],
-      games: 1,
-      baseSeed: 7,
-    });
-    await expect(run).rejects.toThrow('Couldn’t load the bots. Reload the page and try again.');
-    // The cause survives for the worker's log.
-    await expect(run.catch(err => err.cause)).resolves.toMatchObject({
-      cause: { message: 'Conqueror was not seated' },
-    });
-  });
+it('rejects a missing implementation', async () => {
+  await expect(loadCompetitiveBots([{ id: 'ai_unknown' }])).rejects.toThrow('ai_unknown');
+});
 
-  it('validates the request before loading any bot', async () => {
-    const { runCompetition } = await import('../../src/arena/competition.js');
-    const request = { botIds: ['ai_conqueror', 'ai_default'], games: 1, baseSeed: 7 };
-    await expect(runCompetition({ ...request, mode: 'unknown' })).rejects.toThrow(/format/);
-    await expect(runCompetition({ ...request, mode: 'arena', games: 0 })).rejects.toThrow(
-      /game count/
-    );
-  });
-
-  it('binds each bot once and keeps the given order', async () => {
-    const { loadCompetitiveBots } = await import('../../src/arena/competitiveBots.js');
-    // The roster lists Lookahead before Strategist; ask for them reversed.
-    const reversed = (await entries('ai_lookahead', 'ai_strategist')).reverse();
-    const [strategist, lookahead] = await loadCompetitiveBots(reversed);
-    expect([strategist.id, lookahead.id]).toEqual(['ai_strategist', 'ai_lookahead']);
-    const [again] = await loadCompetitiveBots(await entries('ai_strategist'));
-    expect(again).toBe(strategist);
-  });
-
-  it('rejects an entry with no implementation', async () => {
-    const { loadCompetitiveBots } = await import('../../src/arena/competitiveBots.js');
-    await expect(loadCompetitiveBots([{ id: 'ai_unknown', name: 'Unknown' }])).rejects.toThrow(
-      'Missing built-in bot implementation: ai_unknown'
-    );
-  });
-
-  it('refuses to load when a playable bot has no loader', async () => {
-    vi.resetModules();
-    vi.doMock('../../src/arena/competitiveRoster.js', () => ({
-      COMPETITIVE_ROSTER: [{ id: 'ai_new', name: 'New' }],
-    }));
-    await expect(import('../../src/arena/competitiveBots.js')).rejects.toThrow(
-      'Competitive bot(s) with no loader in competitiveBots.js: ai_new'
-    );
+it('refuses to load a competitive roster with a missing loader', async ({ onTestFinished }) => {
+  vi.resetModules();
+  vi.doMock('../../src/arena/competitiveRoster.js', () => ({
+    COMPETITIVE_ROSTER: [{ id: 'ai_new', name: 'New' }],
+  }));
+  onTestFinished(() => {
     vi.doUnmock('../../src/arena/competitiveRoster.js');
     vi.resetModules();
   });
+  await expect(import('../../src/arena/competitiveBots.js')).rejects.toThrow('ai_new');
 });

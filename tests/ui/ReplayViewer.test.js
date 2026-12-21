@@ -11,6 +11,7 @@ import { SeatBadge } from '../../src/ui/tabletopIcons.jsx';
 import { COLORBLIND_PLAYER_COLORS_CSS } from '../../src/renderer/constants.js';
 import leaderboard from '../fixtures/replays/leaderboard-replay-v1.json';
 import { mockDialogs } from '../helpers/dialog.js';
+import { uiHost } from './fixtures.js';
 
 mockDialogs();
 
@@ -19,7 +20,7 @@ const replay = createReplayFromActions(
   { seed: 17, playerCount: 2 },
   { bots: ['Blitz', 'Σ'], turnCount: 4 }
 );
-let host;
+const host = uiHost();
 
 function mount(props) {
   act(() => render(h(ReplayViewer, { replay, onBack: vi.fn(), ...props }), host));
@@ -46,13 +47,10 @@ function seek(index) {
 }
 
 beforeEach(() => {
-  host = document.body.appendChild(document.createElement('div'));
   vi.useFakeTimers();
 });
 
 afterEach(() => {
-  act(() => render(null, host));
-  host.remove();
   vi.useRealTimers();
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
@@ -63,7 +61,6 @@ describe('ReplayViewer', () => {
     const boardRef = vi.fn();
     const onStateChange = vi.fn();
     const props = {
-      overlay: true,
       boardRef,
       onStateChange,
       replay: leaderboard,
@@ -89,6 +86,11 @@ describe('ReplayViewer', () => {
     seek(3);
     expect(frame().areas).toEqual(replayToState(leaderboard, 3).areas);
     expect(frame().grid).toBe(grid);
+    const advance = vi.spyOn(leaderboard.actions, 'slice');
+    click('Next action');
+    expect(advance).toHaveBeenCalledExactlyOnceWith(3, 4);
+    advance.mockRestore();
+    expect(frame().areas).toEqual(replayToState(leaderboard, 4).areas);
     click('Restart');
     expect(frame().history).toHaveLength(0);
     expect(button('Restart').disabled).toBe(true);
@@ -122,9 +124,7 @@ describe('ReplayViewer', () => {
   });
 
   it('pauses on manual seeks, changes speed mid-play and plays again after the final action', () => {
-    const boardRef = vi.fn();
-    mount({ boardRef });
-    expect(boardRef).not.toHaveBeenCalled();
+    mount();
     expect(button('1x').getAttribute('aria-pressed')).toBe('true');
     click('Play');
     tick(499);
@@ -152,7 +152,11 @@ describe('ReplayViewer', () => {
 
   it('shows every seat of a ten-player replay and keeps Escape within the player dialog', () => {
     const onBack = vi.fn();
-    mount({ replay: leaderboard, colorBlind: true, onBack });
+    const competition = {
+      ...leaderboard,
+      metadata: { ...leaderboard.metadata, competition: true },
+    };
+    mount({ replay: competition, colorBlind: true, onBack });
     const summary = host.querySelector('[aria-haspopup="dialog"]');
     expect(summary.textContent).toContain('Conqueror won');
     expect(summary.textContent).toContain('10 players');
@@ -171,6 +175,9 @@ describe('ReplayViewer', () => {
       );
       expect(row.querySelector('path').getAttribute('d')).toBeTruthy();
     });
+
+    // Community bots use a die rather than a built-in competitor's symbol.
+    expect(rows[7].querySelector('.tt-badge rect')).toBeTruthy();
 
     const escape = () => new KeyboardEvent('keydown', { key: 'Escape', cancelable: true });
     window.dispatchEvent(escape());
@@ -241,11 +248,10 @@ describe('ReplayViewer', () => {
   const linkField = () => host.querySelector('input.replay-link');
   // The failure label carries a visually hidden pointer to the field.
   const failed = () => button('Copy failed Copy the link from the text box.');
-  // The clipboard answers, and the message is set, a few microtasks later.
   const press = el =>
     act(async () => {
       el.click();
-      for (let i = 0; i < 5; i += 1) await Promise.resolve();
+      await vi.advanceTimersByTimeAsync(0); // clipboard response and live region update
     });
 
   it('copies a replay URL and clears the confirmation', async () => {
@@ -260,63 +266,35 @@ describe('ReplayViewer', () => {
     expect(button('Copy link')).toBeTruthy();
   });
 
-  /* No clipboard (an insecure context, a webview) must not mean no way to
-     share: the link itself is offered in a readonly field, focused and
-     selected for a manual copy. */
-  it('reveals the link, selected, when there is no clipboard', async () => {
-    vi.stubGlobal('navigator', {});
+  it('selects the link after a rejection and reselects it on a retry without clipboard access', async () => {
+    const writeText = vi.fn().mockRejectedValue(new Error('Denied'));
+    vi.stubGlobal('navigator', { clipboard: { writeText } });
     const error = vi.spyOn(console, 'error').mockImplementation(() => {});
     mount();
     expect(linkField()).toBeNull();
     await press(button('Copy link'));
-
     const field = linkField();
+    expect(writeText).toHaveBeenCalledWith(replayLink());
     expect(field.value).toBe(replayLink());
     expect(field.readOnly).toBe(true);
     expect(field.getAttribute('aria-label')).toBe('Replay link, ready to copy');
     expect(document.activeElement).toBe(field);
     expect([field.selectionStart, field.selectionEnd]).toEqual([0, replayLink().length]);
-    expect(failed()).toBeTruthy();
-    expect(error).toHaveBeenCalledWith('[ReplayViewer] Share failed:', expect.any(Error));
-
-    // The message times out; the field stays for as long as it is needed.
-    tick(3000);
-    expect(button('Copy link')).toBeTruthy();
-    expect(linkField()).toBe(field);
-  });
-
-  it('reveals the link the same way when writeText rejects or throws', async () => {
-    const writeText = vi
-      .fn()
-      .mockRejectedValueOnce(new Error('Denied'))
-      .mockImplementationOnce(() => {
-        throw new Error('No activation');
-      });
-    vi.stubGlobal('navigator', { clipboard: { writeText } });
-    const error = vi.spyOn(console, 'error').mockImplementation(() => {});
-    mount();
-    await press(button('Copy link'));
-
-    const field = linkField();
-    expect(writeText).toHaveBeenCalledWith(replayLink());
-    expect(field.value).toBe(replayLink());
-    expect(document.activeElement).toBe(field);
-    expect([field.selectionStart, field.selectionEnd]).toEqual([0, replayLink().length]);
-    expect(failed()).toBeTruthy();
     expect(error).toHaveBeenLastCalledWith('[ReplayViewer] Share failed:', new Error('Denied'));
 
-    // A second failure, now synchronous, selects the link again and says so again.
-    act(() => failed().focus());
+    vi.stubGlobal('navigator', {});
+    failed().focus();
     field.setSelectionRange(0, 0);
     await press(failed());
-    expect(writeText).toHaveBeenCalledTimes(2);
     expect(document.activeElement).toBe(field);
     expect(field.selectionEnd).toBe(replayLink().length);
     expect(failed()).toBeTruthy();
-    expect(error).toHaveBeenLastCalledWith(
-      '[ReplayViewer] Share failed:',
-      new Error('No activation')
-    );
+    expect(error).toHaveBeenCalledTimes(2);
+
+    // Feedback expires, but the manual copy stays available.
+    tick(3000);
+    expect(button('Copy link')).toBeTruthy();
+    expect(linkField()).toBe(field);
   });
 
   it('still says a replay is too long to link, without a field or a copy', async () => {

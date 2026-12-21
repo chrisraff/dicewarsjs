@@ -1,235 +1,94 @@
-/**
- * Match Runner
- *
- * Runs a single game (match) between bots using the new Bot SDK interface.
- * Uses the engine's createGame/applyAction directly with bot-aware move loop.
- *
- * @module arena/matchRunner
- */
-
 import { createGame } from '../engine/GameRunner.js';
-import { applyAction, getValidMoves } from '../engine/StateManager.js';
-import { ACTION_TYPES, GAME_PHASES } from '../engine/constants.js';
+import { applyAction, isValidAttack } from '../engine/StateManager.js';
+import {
+  ACTION_TYPES,
+  GAME_PHASES,
+  DEFAULT_MAX_TURNS,
+  MAX_MOVES_PER_TURN,
+  MAX_CONSECUTIVE_INVALID,
+} from '../engine/constants.js';
 import { createBotState } from './botState.js';
-import { validateMove } from './botValidator.js';
-import { runBotDirect } from './botRunner.js';
-import { STOP, buildStep, createTrajectoryRecorder } from './trajectoryExport.js';
+import { STOP, buildStep, createTrajectory } from './trajectoryExport.js';
+
+export { DEFAULT_MAX_TURNS, MAX_MOVES_PER_TURN, MAX_CONSECUTIVE_INVALID };
 
 /**
- * Maximum moves a single bot can make per turn. Exported as the single source of
- * truth: the task-5 data-gen filter must know this cap to reason about cap-forced
- * turns, and a per-bot `maxMovesHit` stat (below) is derived from it — so consumers
- * read this constant rather than hard-coding `100` (D-14).
- */
-export const MAX_MOVES_PER_TURN = 100;
-
-/** Maximum consecutive invalid moves before ending a bot's turn */
-export const MAX_CONSECUTIVE_INVALID = 3;
-
-/**
- * Maximum turns before declaring a stalemate. Exported so consumers that need
- * the cap (the PPO env-server's `--max-turns` default, the v3 encoder's
- * turn-clock normalizer) share one constant instead of hard-coding 500.
- */
-export const DEFAULT_MAX_TURNS = 500;
-
-/**
- * @typedef {Object} MatchBotConfig
- * @property {string}   name - Bot display name
- * @property {Function} fn   - Bot function: (BotState) → { from, to } | null
- */
-
-/**
+ * @typedef {{name: string, fn: Function}} MatchBotConfig
  * @typedef {Object} MatchBotStat
- * @property {string} name           - Bot name
- * @property {number} playerIndex    - Player index in the game
- * @property {number} finalTerritories - Territories at game end
- * @property {number} finalDice      - Total dice at game end
- * @property {number} placement      - 1-based finishing position
- * @property {number} attacksMade    - Total attacks attempted
- * @property {number} attacksWon     - Total successful attacks
- * @property {number} turns          - Total turns the bot took (one per `runBotTurn` call).
- *   The per-turn denominator for the error rate the ranking pipeline flags on — a true turn
- *   count, unlike `attacksMade` which counts many attacks per turn (#92 item 4). See
- *   {@link module:arena/botErrorReport.reportBotErrors}.
- * @property {number} errors         - Bot errors (exceptions) during turn
- * @property {number} invalidMoves   - Invalid moves attempted
- * @property {number} maxMovesHit    - Turns force-ended by the MAX_MOVES_PER_TURN cap
- *   (a forced-end signal alongside `errors`/`invalidMoves`; the task-5 filter quarantines
- *   any game where a teacher's count is > 0 — see D-14)
- */
-
-/**
- * @typedef {Object} MatchResult
- * @property {number|null}   winner      - Winning player index (null if stalemate)
- * @property {string|null}   winnerName  - Winning bot's name (null if stalemate)
- * @property {number}        turnCount   - Total turns played
- * @property {number[]}      placements  - Player indices ordered by placement
- * @property {MatchBotStat[]} botStats   - Per-bot statistics
- * @property {{ seed: number, playerCount: number }} config - Game config used (for replay)
- * @property {import('../engine/types.js').GameState} finalState - Engine state at game end
- * @property {import('./trajectoryExport.js').TrajectoryRecord} [trajectory] - Lean self-play
- *   trajectory record (present only when `recordTrajectory` is set).
- */
-
-/**
- * Run a single bot's turn: repeatedly call the bot and apply attacks,
- * then apply END_TURN.
+ * @property {string} name
+ * @property {number} playerIndex
+ * @property {number} finalTerritories
+ * @property {number} finalDice
+ * @property {number} placement - One-based
+ * @property {number} attacksMade
+ * @property {number} attacksWon
+ * @property {number} turns - Denominator for the per-turn bot error rate
+ * @property {number} errors
+ * @property {number} invalidMoves
+ * @property {number} maxMovesHit - Turns cut short by the move cap
  *
- * @param {import('../engine/types.js').GameState} state
- * @param {Function} botFn - Bot function
- * @param {string}   botName - For logging
- * @param {Object}   stats - Mutable stats accumulator { attacks, wins }
- * @param {(step: import('./trajectoryExport.js').TrajectoryStep) => void} [onStep] - Optional
- *   per-decision callback. Fires once per *applied* ATTACK (with its outcome) and
- *   exactly once at turn end with a STOP step — never for an individual rejected or
- *   invalid attack. The turn-end STOP fires on *every* non-GAME_OVER exit of the move
- *   loop, so it covers both a voluntary stop (bot returns null) and a forced end (bot
- *   error / MAX_CONSECUTIVE_INVALID / MAX_MOVES_PER_TURN); all are recorded as a
- *   voluntary STOP and are NOT distinguished here (see the `TrajectoryStep` typedef
- *   for why, and the per-bot `stats` counters — errors/invalidMoves/maxMovesHit — for
- *   how the planned task-5 filter drops forced-end games at consumption — D-14).
- *   Captures the observation *before* the action, independently of `state.history`,
- *   so it survives training mode.
- * @returns {import('../engine/types.js').GameState}
+ * @typedef {Object} MatchResult
+ * @property {number|null} winner
+ * @property {string|null} winnerName
+ * @property {number} turnCount
+ * @property {number[]} placements - Seat IDs in finishing order
+ * @property {MatchBotStat[]} botStats
+ * @property {{seed: number, playerCount: number}} config
+ * @property {import('../engine/types.js').GameState} finalState
+ * @property {import('./trajectoryExport.js').TrajectoryRecord} [trajectory]
  */
-function runBotTurn(state, botFn, botName, stats, onStep) {
-  let currentState = state;
-  const playerId = currentState.turnOrder[currentState.currentPlayerIndex];
+
+function runBotTurn(state, { fn, name }, stats, actions, onStep) {
+  const playerId = state.turnOrder[state.currentPlayerIndex];
   let consecutiveInvalid = 0;
+  stats.turns++;
 
-  // Count this turn once, up front (independent of how it exits: attacks, a voluntary
-  // stop, or a forced end). This is the per-turn denominator reportBotErrors flags on —
-  // `errors / turns` is a true turn-level rate, where `errors` is tallied per turn below
-  // but `attacks` can climb many-per-turn (#92 item 4).
-  stats.turns = (stats.turns || 0) + 1;
-
-  /*
-   * Hoisted so a post-loop `i === MAX_MOVES_PER_TURN` test can detect cap exhaustion
-   * (any break — null/error/invalid — leaves i < cap).
-   */
   let i;
   for (i = 0; i < MAX_MOVES_PER_TURN; i++) {
-    if (currentState.phase === GAME_PHASES.GAME_OVER) return currentState;
-
-    const botState = createBotState(currentState, playerId);
-    const { move, error } = runBotDirect(botFn, botState);
-
-    if (error) {
-      stats.errors = (stats.errors || 0) + 1;
+    const observation = createBotState(state, playerId);
+    // Treat a throwing getter like a bot error. Read each field only once,
+    // then validate and record exactly those values.
+    let from, to;
+    try {
+      const move = fn(observation);
+      if (move == null) break;
+      if (typeof move === 'object') ({ from, to } = move);
+    } catch {
+      stats.errors++;
       break;
     }
-    if (move === null) break;
-
-    const validation = validateMove(move, botState);
-    if (!validation.valid) {
-      stats.invalidMoves = (stats.invalidMoves || 0) + 1;
-      consecutiveInvalid++;
-      if (consecutiveInvalid >= MAX_CONSECUTIVE_INVALID) break;
+    if (!isValidAttack(state, from, to)) {
+      stats.invalidMoves++;
+      if (++consecutiveInvalid >= MAX_CONSECUTIVE_INVALID) break;
       continue;
     }
 
-    const validMoves = getValidMoves(currentState);
-    const isEngineValid = validMoves.some(m => m.from === move.from && m.to === move.to);
-    if (!isEngineValid) {
-      stats.invalidMoves = (stats.invalidMoves || 0) + 1;
-      consecutiveInvalid++;
-      if (consecutiveInvalid >= MAX_CONSECUTIVE_INVALID) break;
-      continue;
-    }
-
-    const preAttackState = currentState;
+    const before = state;
+    const attack = { type: ACTION_TYPES.ATTACK, from, to };
     try {
-      currentState = applyAction(currentState, {
-        type: ACTION_TYPES.ATTACK,
-        from: move.from,
-        to: move.to,
-      });
+      state = applyAction(state, attack);
     } catch (err) {
-      console.error(`[Match] applyAction failed for "${botName}":`, err.message);
-      stats.errors = (stats.errors || 0) + 1;
+      console.error(`[Match] applyAction failed for "${name}":`, err.message);
+      stats.errors++;
       break;
     }
 
     consecutiveInvalid = 0;
-    stats.attacks++;
-    const won = currentState.areas[move.to].owner === playerId;
-    if (won) stats.wins++;
-
-    if (onStep) {
-      /*
-       * Build via the shared producer. botState + validMoves were captured BEFORE
-       * applyAction (for the bot call + validation) — passing them as the cached
-       * observation/legal set means buildStep adds no extra engine work here.
-       */
-      onStep(
-        buildStep(
-          preAttackState,
-          { type: ACTION_TYPES.ATTACK, from: move.from, to: move.to },
-          currentState,
-          { observation: botState, legalMoves: [...validMoves, STOP] }
-        )
-      );
-    }
+    stats.attacksMade++;
+    if (state.areas[to].owner === playerId) stats.attacksWon++;
+    actions?.push(attack);
+    onStep?.(buildStep(before, attack, state, { observation }));
+    if (state.phase === GAME_PHASES.GAME_OVER) return state;
   }
 
-  if (currentState.phase !== GAME_PHASES.GAME_OVER) {
-    /*
-     * Cap-forced end: the loop ran all MAX_MOVES_PER_TURN iterations while the game was
-     * still going. This whole block is already gated on `phase !== GAME_OVER`, so a
-     * winning move (which flips the phase, even on the final iteration) is never counted
-     * here; among the remaining non-terminal exits, i === MAX_MOVES_PER_TURN holds iff the
-     * loop exhausted the cap (any break for null/error/invalid leaves i < cap). Surface it
-     * as a per-bot stat so the task-5 filter can quarantine cap-forced games without
-     * reconstructing per-turn action lengths (D-14). Tracked independently of onStep —
-     * a misbehavior signal regardless of capture.
-     */
-    if (i === MAX_MOVES_PER_TURN) stats.maxMovesHit = (stats.maxMovesHit || 0) + 1;
-
-    if (onStep) {
-      /*
-       * Turn ended short of GAME_OVER — emit the STOP training example. This fires
-       * for EVERY non-terminal exit of the loop above: a voluntary stop (move ===
-       * null) AND a forced end (bot error / MAX_CONSECUTIVE_INVALID / MAX_MOVES_PER_TURN).
-       * We deliberately record all of them as a single voluntary STOP label
-       * (explicit-(c), D-14): it keeps the lean action list pure and round-trippable,
-       * and matches the teacher's true behavior at the ~0% forced-end rate. Forced ends
-       * are NOT marked on the step; the planned task-5 self-play harness will filter them
-       * at consumption, where the signals already live — a teacher with
-       * botStats.errors/.invalidMoves/.maxMovesHit > 0 quarantines the whole game
-       * (maxMovesHit counts the cap-forced turns tallied just above). (See the
-       * TrajectoryStep typedef + PLAN task 5.)
-       */
-      onStep(buildStep(currentState, { type: ACTION_TYPES.END_TURN }, currentState));
-    }
-    try {
-      currentState = applyAction(currentState, { type: ACTION_TYPES.END_TURN });
-    } catch (err) {
-      console.error(
-        `[Match] END_TURN failed for "${botName}" — game state unrecoverable:`,
-        err.message
-      );
-      stats.errors = (stats.errors || 0) + 1;
-      throw err;
-    }
-  }
-
-  return currentState;
+  // A forced end also emits one STOP. Self-play uses the counters to filter
+  // such games, so a win on the final allowed move must return above (D-14).
+  if (i === MAX_MOVES_PER_TURN) stats.maxMovesHit++;
+  actions?.push(STOP);
+  onStep?.(buildStep(state, STOP, state));
+  return applyAction(state, STOP);
 }
 
-/**
- * Reject a luck handicap (issue #179) passed to a competitive runner.
- *
- * The handicap is a single-player difficulty aid: arena and tournament ratings
- * are only comparable if every game is played on even dice, so these runners
- * build their own engine config and never forward one. A caller that passes
- * `handicap` therefore has a wrong mental model — say so loudly instead of
- * quietly playing a fair game they believe is tilted.
- *
- * @param {Object} options - The runner's config object
- * @param {string} caller  - Runner name, for the message
- * @throws {Error} If `options.handicap` is set
- */
 export function assertNoHandicap(options, caller) {
   if (options?.handicap != null) {
     throw new Error(
@@ -238,29 +97,24 @@ export function assertNoHandicap(options, caller) {
   }
 }
 
+export function validateField(config, caller) {
+  assertNoHandicap(config, caller);
+  const names = config.bots.map(bot => bot.name);
+  if (new Set(names).size !== names.length) throw new Error('Bot names must be unique');
+  return names;
+}
+
 /**
- * Run a single match (complete game) between bots.
- *
  * @param {Object} config
- * @param {MatchBotConfig[]} config.bots - Bot configurations (length = player count)
- * @param {number}  [config.seed]        - RNG seed (random if omitted)
- * @param {number}  [config.maxTurns=DEFAULT_MAX_TURNS] - Max turns before stalemate
- * @param {(turnNumber:number, state:import('../engine/types.js').GameState, actingPlayerId:number)=>void} [config.onTurn] -
- *   Callback after each player-turn: the turn count, the post-turn state, and the player
- *   whose turn just completed (the acting player). The third arg lets a consumer attribute
- *   the turn — e.g. count a bot's own active turns, or credit an elimination during that turn
- *   to the attacker — without re-deriving the actor. It fires for the victory turn too (after
- *   the move loop returns a GAME_OVER state). Backward-compatible: older 2-arg callers ignore it.
- * @param {(step: import('./trajectoryExport.js').TrajectoryStep) => void} [config.onStep] -
- *   Per-decision callback (see runBotTurn). For custom streaming sinks.
- * @param {boolean} [config.recordTrajectory] - When true, capture a self-play trajectory and
- *   return it as `result.trajectory`. Pair with `recordHistory:false` for training-mode
- *   self-play — the trajectory is recorded out-of-band so it survives the empty history.
- * @param {boolean} [config.recordHistory] - Forwarded to the engine; pass `false` for
- *   training mode (skips the per-move history append — see GameRunner.createGame).
- *   Leave undefined for the default (history on) so replay creation still works.
+ * @param {MatchBotConfig[]} config.bots - One per seat, in seat order
+ * @param {number} [config.seed]
+ * @param {number} [config.maxTurns=DEFAULT_MAX_TURNS]
+ * @param {Function} [config.onStart] - Receives the initial state
+ * @param {Function} [config.onTurn] - Receives turn count, post-turn state, acting seat and attacks this turn, including on victory
+ * @param {(step: import('./trajectoryExport.js').TrajectoryStep) => void} [config.onStep] - One observation per applied action
+ * @param {boolean} [config.recordTrajectory] - Record actions and terminal labels independently of history
+ * @param {boolean} [config.recordHistory] - Set false during training to skip per-move history copies
  * @returns {MatchResult}
- * @throws {Error} If `config.handicap` is set — see the guard below.
  */
 export function runMatch(config) {
   const {
@@ -273,171 +127,76 @@ export function runMatch(config) {
     recordTrajectory,
     recordHistory,
   } = config;
+  const names = validateField(config, 'runMatch');
 
-  assertNoHandicap(config, 'runMatch');
+  let state = createGame({ seed, playerCount: bots.length, recordHistory });
+  onStart?.(state);
 
-  const names = new Set(bots.map(b => b.name));
-  if (names.size !== bots.length) {
-    throw new Error('Bot names must be unique');
-  }
-
-  const gameState = createGame({
-    seed,
-    playerCount: bots.length,
-    recordHistory,
-  });
-
-  if (onStart) {
-    onStart(gameState);
-  }
-
-  /*
-   * Map player indices to bot functions.
-   * turnOrder determines which player goes first, but bots[i] maps to player i.
-   */
-  const botFnByPlayer = bots.map(b => b.fn);
-  const botNameByPlayer = bots.map(b => b.name);
-
-  // Per-player attack stats
-  const attackStats = bots.map(() => ({ attacks: 0, wins: 0 }));
-
-  /*
-   * Trajectory capture (opt-in). The recorder accumulates the lean action list
-   * independently of state.history; an external onStep can also tap the stream.
-   */
-  const recorder = recordTrajectory ? createTrajectoryRecorder() : null;
-  const stepHandler =
-    recorder || onStep
-      ? step => {
-          recorder?.onStep(step);
-          onStep?.(step);
-        }
-      : undefined;
-
-  // Track elimination order for placement calculation
+  const actions = recordTrajectory ? [] : null;
+  const stats = bots.map(() => ({
+    attacksMade: 0,
+    attacksWon: 0,
+    turns: 0,
+    errors: 0,
+    invalidMoves: 0,
+    maxMovesHit: 0,
+  }));
   const eliminationOrder = [];
-
-  let state = gameState;
   let turnCount = 0;
 
   while (state.phase !== GAME_PHASES.GAME_OVER && turnCount < maxTurns) {
-    const currentPlayerId = state.turnOrder[state.currentPlayerIndex];
-
-    /*
-     * Skip eliminated players. The engine's nextTurn already skips eliminated
-     * players, so this branch is defensive dead code in normal play. But this
-     * applyAction does NOT flow through runBotTurn's onStep, so if it fired with
-     * trajectory capture active it would advance the engine by an END_TURN that is
-     * absent from the recorded action list — silently desyncing re-derivation from
-     * live capture. Fail loudly in that case rather than corrupt training data; keep
-     * the harmless defensive skip for the no-recorder path. (See D-14.) NB: the skip
-     * applies an END_TURN without a turnCount++ below, so in that hypothetical
-     * no-recorder path the engine's turnsTaken counter (one per END_TURN) would run 1
-     * ahead of turnCount from here on — don't make either side count this skip
-     * without the other, or the turnClockNorm ↔ truncation-cap alignment drifts.
-     */
-    if (state.players[currentPlayerId].eliminated) {
-      if (stepHandler) {
-        throw new Error(
-          `[Match] reached eliminated player ${currentPlayerId} mid-game with trajectory ` +
-            `recording active — engine turn-advance invariant violated; aborting to avoid a ` +
-            `desynced trajectory.`
-        );
-      }
-      try {
-        state = applyAction(state, { type: ACTION_TYPES.END_TURN });
-      } catch (err) {
-        console.error(
-          `[Match] END_TURN failed for eliminated player ${currentPlayerId}:`,
-          err.message
-        );
-        throw err;
-      }
+    const id = state.turnOrder[state.currentPlayerIndex];
+    const before = state.players;
+    // nextTurn skips eliminated seats. Never advance past one with an
+    // unrecorded END_TURN, which would desynchronize a captured trajectory.
+    if (before[id].eliminated) {
+      if (actions || onStep)
+        throw new Error(`[Match] reached eliminated player ${id} while recording`);
+      state = applyAction(state, STOP);
       continue;
     }
 
-    const prevEliminated = state.players.filter(p => p.eliminated).map(p => p.id);
-
-    state = runBotTurn(
-      state,
-      botFnByPlayer[currentPlayerId],
-      botNameByPlayer[currentPlayerId],
-      attackStats[currentPlayerId],
-      stepHandler
-    );
-
-    // Track newly eliminated players
-    for (const p of state.players) {
-      if (p.eliminated && !prevEliminated.includes(p.id) && !eliminationOrder.includes(p.id)) {
-        eliminationOrder.push(p.id);
-      }
+    const beforeAttacks = stats[id].attacksMade;
+    state = runBotTurn(state, bots[id], stats[id], actions, onStep);
+    for (const player of state.players) {
+      if (player.eliminated && !before[player.id].eliminated) eliminationOrder.push(player.id);
     }
-
     turnCount++;
-    if (onTurn) onTurn(turnCount, state, currentPlayerId);
+    onTurn?.(turnCount, state, id, stats[id].attacksMade - beforeAttacks);
   }
 
-  // Calculate placements
-  const placements = calculatePlacements(state, eliminationOrder);
-
-  if (recorder) {
-    recorder.finalize({ winner: state.winner, placements, turnCount });
-  }
-
-  // Build per-bot stats
-  const botStats = bots.map((bot, playerIndex) => ({
-    name: bot.name,
+  // A winner is the sole survivor. At the turn cap, rank survivors by land,
+  // then dice, before the players eliminated last to first.
+  const placements = state.players
+    .filter(p => !p.eliminated)
+    .sort((a, b) => b.territoryCount - a.territoryCount || b.diceCount - a.diceCount)
+    .map(p => p.id);
+  placements.push(...eliminationOrder.reverse());
+  const botStats = names.map((name, playerIndex) => ({
+    name,
     playerIndex,
     finalTerritories: state.players[playerIndex].territoryCount,
     finalDice: state.players[playerIndex].diceCount,
     placement: placements.indexOf(playerIndex) + 1,
-    attacksMade: attackStats[playerIndex].attacks,
-    attacksWon: attackStats[playerIndex].wins,
-    turns: attackStats[playerIndex].turns || 0,
-    errors: attackStats[playerIndex].errors || 0,
-    invalidMoves: attackStats[playerIndex].invalidMoves || 0,
-    maxMovesHit: attackStats[playerIndex].maxMovesHit || 0,
+    ...stats[playerIndex],
   }));
-
-  return {
-    winner: state.winner,
-    winnerName: state.winner !== null ? botNameByPlayer[state.winner] : null,
+  const { winner } = state;
+  const result = {
+    winner,
+    winnerName: winner !== null ? names[winner] : null,
     turnCount,
     placements,
     botStats,
-    config: { seed: gameState.config.seed, playerCount: bots.length },
+    config: { seed: state.config.seed, playerCount: bots.length },
     finalState: state,
-    ...(recorder && {
-      trajectory: recorder.toRecord({ config: gameState.config, botNames: botNameByPlayer }),
-    }),
   };
-}
-
-/**
- * Calculate placement order: winner first, then by elimination order (last eliminated = better).
- *
- * @param {import('../engine/types.js').GameState} state
- * @param {number[]} eliminationOrder - Player IDs in order of elimination
- * @returns {number[]} Player indices ordered by placement (0 = winner)
- */
-function calculatePlacements(state, eliminationOrder) {
-  const placements = [];
-
-  // Winner first
-  if (state.winner !== null) {
-    placements.push(state.winner);
+  if (actions) {
+    result.trajectory = createTrajectory(actions, state.config, {
+      bots: names,
+      winner,
+      turnCount,
+      placements,
+    });
   }
-
-  // Surviving non-winner players (sorted by territory count descending)
-  const survivors = state.players
-    .filter(p => !p.eliminated && p.id !== state.winner)
-    .sort((a, b) => b.territoryCount - a.territoryCount || b.diceCount - a.diceCount)
-    .map(p => p.id);
-  placements.push(...survivors);
-
-  // Eliminated players in reverse elimination order (last eliminated = better)
-  const eliminated = [...eliminationOrder].reverse();
-  placements.push(...eliminated);
-
-  return placements;
+  return result;
 }

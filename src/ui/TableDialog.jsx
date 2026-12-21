@@ -25,7 +25,7 @@ export function TableDialog({
   children,
 }) {
   const dialogRef = useRef(null);
-  const animate = useGameStore(store, s => s.preferences?.reducedMotion !== 'on');
+  const [animate] = useGameStore(store, s => [s.preferences?.reducedMotion !== 'on']);
 
   useEffect(() => {
     const previous = document.activeElement;

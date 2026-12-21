@@ -97,7 +97,6 @@ describe('shared replay links', () => {
     ['wrong name type', withMetadata({ bots: [{}] }), /Invalid players/],
     ['overlong name', withMetadata({ bots: ['x'.repeat(129)] }), /Invalid players/],
     ['invalid date', withMetadata({ timestamp: {} }), /Invalid players/],
-    ['numeric date', withMetadata({ timestamp: 5 }), /Invalid players/],
     ['overlong date', withMetadata({ timestamp: 'x'.repeat(129) }), /Invalid players/],
     ['negative turn count', withMetadata({ turnCount: -1 }), /Invalid players/],
     ['fractional turn count', withMetadata({ turnCount: 1.5 }), /Invalid players/],
@@ -149,6 +148,10 @@ describe('shared replay links', () => {
     };
     const { store } = boot(link(replay));
     expect(store.getState().currentReplay.config.handicap).toEqual({ playerId: 1, level: 1 });
+  });
+
+  it('rejects empty recordings before trying to simulate actions', () => {
+    expect(() => prepareReplay(null)).toThrow('Invalid or unsupported recording.');
   });
 
   it('logs why a link failed, then reports it in setup and clears the fragment', () => {

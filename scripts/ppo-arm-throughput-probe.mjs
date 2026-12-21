@@ -31,9 +31,14 @@
  */
 
 import os from 'node:os';
-import { Worker } from 'node:worker_threads';
-
-import { expandFieldTokens } from './lib/selfplay-core.mjs';
+import { numArg, parseFlags } from './lib/cli-args.mjs';
+import {
+  REALISTIC_FIELD,
+  fmtInt,
+  mixSeed,
+  probeSeats,
+  runProbeWorker,
+} from './lib/ppo-probe-runner.mjs';
 import {
   armSeedBase,
   validateArmProbeConfig,
@@ -45,9 +50,6 @@ import { BC_POLICY } from '../src/ai/bcPolicyWeights.js';
 import { DEFAULT_MAX_TURNS } from '../src/arena/matchRunner.js';
 
 const WORKER_URL = new URL('./lib/ppo-arm-probe-worker.mjs', import.meta.url);
-
-/** Realistic = the budget-relevant league (matches the single-arm probe's `realistic`). */
-const DEFAULT_OPPONENTS = 'Lookahead,Strategist,Expectimax,4xBC';
 
 const KNOWN_FLAGS = new Set([
   'arms',
@@ -66,82 +68,21 @@ const KNOWN_FLAGS = new Set([
   'json',
 ]);
 
-function parseArgs(argv) {
-  const opts = {};
-  for (const arg of argv) {
-    const m = /^--([^=]+)=(.*)$/.exec(arg);
-    const key = m ? m[1] : /^--/.test(arg) ? arg.slice(2) : null;
-    if (key === null)
-      throw new Error(`Malformed argument "${arg}" — expected --key or --key=value.`);
-    if (!KNOWN_FLAGS.has(key))
-      throw new Error(`Unknown flag --${key}. Known: ${[...KNOWN_FLAGS].join(', ')}.`);
-    opts[key] = m ? m[2] : 'true';
+// Launch all arms together and sum concurrent worker rates within each arm.
+async function runPass(armCount, cfg, firstArm) {
+  const arms = [];
+  for (let arm = firstArm; arm < firstArm + armCount; arm++) {
+    const jobs = Array.from({ length: cfg.envsPerArm }, (_, worker) =>
+      runProbeWorker(WORKER_URL, {
+        ...cfg,
+        seedBase: armSeedBase(cfg.seedBase, arm, worker, cfg.envsPerArm),
+        prngSeed: mixSeed(cfg.seedBase, arm * cfg.envsPerArm + worker),
+      })
+    );
+    arms.push(Promise.all(jobs).then(sumArmShards));
   }
-  return opts;
+  return Promise.all(arms);
 }
-
-/** Parse a numeric flag, defaulting when absent and rejecting a non-finite value loudly. */
-function numArg(opts, key, fallback) {
-  if (opts[key] === undefined) return fallback;
-  const v = Number(opts[key]);
-  if (!Number.isFinite(v)) throw new Error(`--${key}=${opts[key]} is not a finite number.`);
-  return v;
-}
-
-const mixSeed = (base, shardIndex) => (base ^ ((shardIndex + 1) * 0x9e3779b1)) >>> 0;
-
-function runWorker(workerData) {
-  return new Promise((resolve, reject) => {
-    const worker = new Worker(WORKER_URL, { workerData });
-    worker.once('message', m => {
-      worker.terminate();
-      resolve(m);
-    });
-    worker.once('error', err => {
-      worker.terminate();
-      reject(err);
-    });
-  });
-}
-
-/**
- * Spawn `armCount` arms × `envsPerArm` workers, ALL concurrently, and return per-arm shard groups.
- * Every worker runs the same warmup/measure/cooldown window, so the whole pool contends for the
- * full measure interval. `passArm` offsets the seed layout so a later pass draws different maps.
- */
-async function runPass(armCount, cfg, passArm) {
-  const jobs = [];
-  const armOf = [];
-  for (let a = 0; a < armCount; a++) {
-    for (let w = 0; w < cfg.envsPerArm; w++) {
-      const arm = passArm + a;
-      const shardIndex = arm * cfg.envsPerArm + w;
-      jobs.push(
-        runWorker({
-          seatNames: cfg.seatNames,
-          learner: cfg.learner,
-          learnerSeat: cfg.learnerSeat,
-          maxAreas: cfg.maxAreas,
-          maxTurns: cfg.maxTurns,
-          seedBase: armSeedBase(cfg.seedBase, arm, w, cfg.envsPerArm),
-          prngSeed: mixSeed(cfg.seedBase, shardIndex),
-          warmupMs: cfg.warmupMs,
-          measureMs: cfg.measureMs,
-          cooldownMs: cfg.cooldownMs,
-        })
-      );
-      armOf.push(a);
-    }
-  }
-  const shards = await Promise.all(jobs);
-  const arms = Array.from({ length: armCount }, () => []);
-  shards.forEach((s, i) => arms[armOf[i]].push(s));
-  return arms.map(sumArmShards);
-}
-
-// --- reporting ---
-
-const fmtInt = n => Math.round(n).toLocaleString('en-US');
 
 function report(cfg, cores, baselineArm, contendedArms, contention, verdict) {
   const totalWorkers = cfg.arms * cfg.envsPerArm;
@@ -187,7 +128,7 @@ function report(cfg, cores, baselineArm, contendedArms, contention, verdict) {
 }
 
 async function main() {
-  const opts = parseArgs(process.argv.slice(2));
+  const opts = parseFlags(process.argv.slice(2), KNOWN_FLAGS, { allowBare: true });
 
   const cfg = validateArmProbeConfig({
     arms: numArg(opts, 'arms', 3),
@@ -204,33 +145,15 @@ async function main() {
     maxAreas: numArg(opts, 'max-areas', BC_POLICY.config.maxAreas),
   });
 
-  const seatNames = expandFieldTokens(
-    (opts.opponents ?? DEFAULT_OPPONENTS)
-      .split(',')
-      .map(s => s.trim())
-      .filter(Boolean)
-  );
-  // `??` is nullish, so a PRESENT-but-empty `--opponents=` (or `--opponents=,,`) slips past the
-  // default and would otherwise crash deep inside a worker ("opponents must be a non-empty array").
-  // Fail loud + clean here instead — better than the sibling probe's silent fall-back to defaults,
-  // which would mask an operator's empty-variable scripting bug.
-  if (seatNames.length === 0) {
-    throw new Error('--opponents resolved to an empty field — give at least one opponent seat.');
-  }
-  cfg.seatNames = seatNames;
-  const playerCount = seatNames.length + 1;
-  if (cfg.learnerSeat < 0 || cfg.learnerSeat >= playerCount) {
-    throw new Error(
-      `--learner-seat ${cfg.learnerSeat} out of range for an ${playerCount}-player game.`
-    );
-  }
-
+  const opponents = opts.opponents ?? REALISTIC_FIELD;
+  cfg.seatNames = probeSeats(opponents, cfg.learnerSeat);
+  const playerCount = cfg.seatNames.length + 1;
   const cores = os.cpus().length;
   if (!opts.json) {
     console.log(
       `PPO 3-arm throughput probe · arms=${cfg.arms} · envs/arm=${cfg.envsPerArm} ` +
         `(=${cfg.arms * cfg.envsPerArm} workers) · cores=${cores} · learner=${cfg.learner} · ` +
-        `measure=${cfg.measureMs / 1000}s · opponents=${opts.opponents ?? DEFAULT_OPPONENTS} (${playerCount}-FFA)`
+        `measure=${cfg.measureMs / 1000}s · opponents=${opponents} (${playerCount}-FFA)`
     );
   }
 
@@ -243,10 +166,7 @@ async function main() {
     baselineArm.stepsPerSec,
     contendedArms.map(a => a.stepsPerSec)
   );
-  const verdict = classifyThroughput(contention.meanArmStepsPerSec, {
-    targetFps: cfg.targetFps,
-    margin: cfg.margin,
-  });
+  const verdict = classifyThroughput(contention.meanArmStepsPerSec, cfg);
 
   if (opts.json) {
     console.log(
@@ -259,7 +179,7 @@ async function main() {
             cores,
             oversubscription: (cfg.arms * cfg.envsPerArm) / cores,
             learner: cfg.learner,
-            opponents: opts.opponents ?? DEFAULT_OPPONENTS,
+            opponents,
             playerCount,
             measureSec: cfg.measureMs / 1000,
             targetFps: cfg.targetFps,

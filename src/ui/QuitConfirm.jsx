@@ -1,21 +1,17 @@
-import { useEffect, useRef } from 'preact/hooks';
+import { useRef } from 'preact/hooks';
+import { useEscape } from './hooks/navigation.js';
 import { useGameStore } from './hooks/useGameStore.js';
 import { TableDialog } from './TableDialog.jsx';
 
 export function QuitConfirm({ store, onOpen, onCancel, onConfirm }) {
-  const open = useGameStore(store, s => s.quitConfirmOpen);
+  const [open] = useGameStore(store, s => [s.quitConfirmOpen]);
   const cancelRef = useRef(null);
 
-  useEffect(() => {
-    // Window bubble runs after the board and Settings. Rules claims Escape in capture.
-    const handleKey = event => {
-      if (event.key !== 'Escape' || event.defaultPrevented || store.getState().rulesOpen) return;
-      if (open) onCancel();
-      else onOpen();
-    };
-    window.addEventListener('keydown', handleKey);
-    return () => window.removeEventListener('keydown', handleKey);
-  }, [store, open, onOpen, onCancel]);
+  useEscape(() => {
+    if (store.getState().rulesOpen) return;
+    if (open) onCancel();
+    else onOpen();
+  });
 
   if (!open) return null;
 

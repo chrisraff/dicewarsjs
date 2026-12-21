@@ -7,7 +7,7 @@ tiers (test_train_args / test_ppo_policy). They cover the parts the sb3-free
 SB3's own ``_setup_learn`` seam (the absolute ``--timesteps`` is honored across a resume, not made
 additive).
 
-Hermetic: builds a tiny v2-shaped ``MaskablePPO`` over a no-Node stub env (the real DiceWars Dict
+Builds a tiny wire-compatible ``MaskablePPO`` over a no-Node stub env (the real DiceWars Dict
 spaces; ``reset`` returns one valid masked obs — enough to construct the model + run
 ``_setup_learn``, which resets but does NOT roll out, so no live env-server is needed).
 """
@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import numpy as np
 import pytest
+from _fixtures import wire_config
 
 torch = pytest.importorskip("torch")
 gym = pytest.importorskip("gymnasium")
@@ -35,23 +36,6 @@ from dicewars_ppo.constants import (  # noqa: E402
 )
 from dicewars_ppo.env import DiceWarsEnv  # noqa: E402
 from dicewars_ppo.policy import MaskableEdgePolicy  # noqa: E402
-
-
-def _v2_config(**overrides) -> ModelConfig:
-    base = dict(
-        max_areas=32,
-        node_features=NODE_W,
-        player_features=PLAYER_W,
-        board_features=BOARD_W,
-        edge_features=EDGE_W,
-        player_count=7,
-        node_hidden=16,
-        player_hidden=8,
-        context_hidden=24,
-        edge_hidden=16,
-    )
-    base.update(overrides)
-    return ModelConfig(**base)
 
 
 class _StubEnv(gym.Env):
@@ -117,7 +101,7 @@ def _build_venv(cfg: ModelConfig):
 
 
 def test_load_resume_restores_num_timesteps_and_policy(tmp_path):
-    cfg = _v2_config()
+    cfg = wire_config()
     model = _build_model(cfg)
     model.num_timesteps = 12_345  # simulate a partly-trained model
     rz.save_resume_checkpoint(model, tmp_path, model.num_timesteps)
@@ -136,7 +120,7 @@ def test_load_resume_survives_corrupt_rng_sidecar(tmp_path, capsys):
     # A torn/bit-rotted RNG sidecar must NOT brick a resume: MaskablePPO.load has already restored
     # policy + optimizer + num_timesteps, so load_resume_checkpoint degrades to a fresh RNG stream
     # (loud warn) rather than raising (which would crash-loop under the PR-6 auto-restart).
-    cfg = _v2_config()
+    cfg = wire_config()
     model = _build_model(cfg)
     model.num_timesteps = 999
     rz.save_resume_checkpoint(model, tmp_path, model.num_timesteps)
@@ -153,7 +137,7 @@ def test_load_resume_falls_back_to_prior_pair_on_corrupt_zip(tmp_path, capsys):
     # PR-6 corrupt-.zip fallback: a bit-rotted NEWEST .zip at a VALID pointer must not crash-loop
     # the auto-restart — load_resume_checkpoint rolls back to the retained keep=2 prior pair (one
     # cadence of progress lost) and loudly says so.
-    cfg = _v2_config()
+    cfg = wire_config()
     model = _build_model(cfg)
     model.num_timesteps = 1000
     rz.save_resume_checkpoint(model, tmp_path, 1000, keep=2)
@@ -178,7 +162,7 @@ def test_load_resume_raises_when_all_retained_pairs_corrupt(tmp_path):
     # When EVERY retained .zip is unreadable, fallback is exhausted ⇒ ResumeCheckpointError, which
     # train.py turns into EXIT_POINTER_REJECTED (halt-and-alert) rather than letting the launcher
     # bounds-retry bytes that will never heal.
-    cfg = _v2_config()
+    cfg = wire_config()
     model = _build_model(cfg)
     for step in (1000, 2000):
         model.num_timesteps = step
@@ -202,7 +186,7 @@ def test_load_resume_on_cuda_restores_rng_without_crash(tmp_path):
     # restored to CPU — torch.set_rng_state rejects a GPU-mapped tensor ("RNG state must be a
     # torch.ByteTensor"), which crashed every --device cuda resume before load_rng_sidecar was
     # pinned to CPU. This must NOT raise.
-    cfg = _v2_config()
+    cfg = wire_config()
     model = _build_model(cfg, device="cuda")
     model.num_timesteps = 7
     rz.save_resume_checkpoint(model, tmp_path, model.num_timesteps)
@@ -214,7 +198,7 @@ def test_load_resume_on_cuda_restores_rng_without_crash(tmp_path):
 
 
 def test_resume_setup_learn_caps_at_absolute_budget(tmp_path):
-    cfg = _v2_config()
+    cfg = wire_config()
     model = _build_model(cfg)
     K, T = 400, 1000
     model.num_timesteps = K
@@ -226,7 +210,7 @@ def test_resume_setup_learn_caps_at_absolute_budget(tmp_path):
 
 
 def test_fresh_setup_learn_uses_absolute_budget(tmp_path):
-    cfg = _v2_config()
+    cfg = wire_config()
     model = _build_model(cfg)
     model._setup_learn(2048, reset_num_timesteps=True)  # the fresh-run call
     assert model.num_timesteps == 0
@@ -237,7 +221,7 @@ def test_fresh_setup_learn_uses_absolute_budget(tmp_path):
 
 
 def test_resume_callback_seeds_cursor_and_fires_on_cadence(tmp_path):
-    cfg = _v2_config()
+    cfg = wire_config()
     model = _build_model(cfg)
     cb = rz.ResumeCheckpointCallback(tmp_path, checkpoint_every=100)
     cb.init_callback(model)
@@ -256,7 +240,7 @@ def test_resume_callback_seeds_cursor_and_fires_on_cadence(tmp_path):
 
 
 def test_resume_callback_final_checkpoint_on_training_end(tmp_path):
-    cfg = _v2_config()
+    cfg = wire_config()
     model = _build_model(cfg)
     cb = rz.ResumeCheckpointCallback(tmp_path, checkpoint_every=100)
     cb.init_callback(model)

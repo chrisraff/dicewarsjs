@@ -55,10 +55,11 @@ import numpy as np
 import torch
 from torch import nn
 
+from .export_inputs import make_example
 from .manifest import EXPECTED_ENCODING_VERSION
 from .model import EdgePolicyNet, ModelConfig
 
-# The five Sequential MLPs of EdgePolicyNet, mapped to camelCase keys the JS reads.
+# Insertion order is the packed float layout consumed by unpackPolicyWeights.js.
 _HEADS = {
     "nodeEncoder": "node_encoder",
     "playerEncoder": "player_encoder",
@@ -66,11 +67,6 @@ _HEADS = {
     "edgeHead": "edge_head",
     "valueHead": "value_head",
 }
-
-# Fixed head order the packed float-blob is laid out in (and the JS decoder walks). Must
-# match `_HEADS`' insertion order; named explicitly so the byte layout can't silently
-# drift if `_HEADS` is ever reordered.
-_HEAD_ORDER = list(_HEADS)
 
 # The packed module imports its decoder from this sibling file (see src/ai/unpackPolicyWeights.js).
 _DECODER_SIBLING = "unpackPolicyWeights.js"
@@ -104,27 +100,16 @@ def _dump_mlp(seq: nn.Sequential) -> list[dict]:
     return layers
 
 
-def _count_params(payload: dict) -> int:
-    """Trainable-param count of a materialized payload (sum of every Linear's W + b)."""
-    n = 0
-    for head in payload["layers"].values():
-        for layer in head:
-            out_dim = len(layer["w"])
-            in_dim = len(layer["w"][0]) if out_dim else 0
-            n += out_dim * in_dim + len(layer["b"])
-    return n
-
-
 def _pack_payload(payload: dict) -> dict:
     """Materialized payload → compact form: floats hoisted into one base64 blob.
 
     ``layers`` shrinks to a shape descriptor (``{head: [[out, in, relu], …]}``) and a
     new ``data`` key holds every ``w``/``b`` value as a base64 little-endian float32
-    blob, laid out head-by-head in ``_HEAD_ORDER`` and, per layer, row-major ``w``
+    blob, laid out head-by-head in ``_HEADS`` and, per layer, row-major ``w``
     ([out][in]) then ``b`` ([out]). ``src/ai/unpackPolicyWeights.js`` reverses this."""
     floats: list[float] = []
     shape: dict[str, list] = {}
-    for head in _HEAD_ORDER:
+    for head in _HEADS:
         shape[head] = []
         for layer in payload["layers"][head]:
             w = layer["w"]
@@ -170,33 +155,33 @@ def _decode_packed(compact: dict) -> dict:
     return {**meta, "layers": layers}
 
 
-def _assert_finite_weights(payload: dict) -> None:
-    """Reject a NaN/Inf checkpoint at the producer, before any JS module is written.
+def _validated_param_count(payload: dict) -> int:
+    """Reject non-finite weights for every format before writing JS.
 
-    A divergent-training checkpoint (or a length-preserving corruption) can carry NaN/Inf
-    weights that decode *cleanly* into a silent degenerate bot: ``forward()`` yields
-    all-NaN logits, and argmax (``NaN > x`` is always false) returns index 0 every turn —
-    a legal, non-throwing, very weak bot with nothing pointing at the corrupt weights. Fail
-    loud here, in the shared emit path so it covers packed, no-packed, and repack alike,
-    mirroring the intent of the encoding-version guard (issue #93)."""
+    All-NaN logits still produce legal moves because JS argmax picks edge zero.
+    Count each validated tensor here while it is materialized as an array.
+    """
+    total = 0
     for head, layers in payload["layers"].items():
         for i, layer in enumerate(layers):
             for key in ("w", "b"):
                 arr = np.asarray(layer[key], dtype=np.float64)
-                if not np.isfinite(arr).all():
-                    n_bad = int((~np.isfinite(arr)).sum())
+                total += arr.size
+                finite = np.isfinite(arr)
+                if not finite.all():
+                    n_bad = int((~finite).sum())
                     raise ValueError(
                         f"non-finite weight in {head}[{i}].{key}: {n_bad} NaN/Inf value(s). "
                         "Refusing to export a degenerate checkpoint (training likely diverged)."
                     )
+    return total
 
 
 def _emit_js(payload: dict, out_path: str | Path, *, packed: bool) -> Path:
     """Write a materialized payload to a JS weights module in the chosen format."""
-    _assert_finite_weights(payload)
+    n_params = _validated_param_count(payload)
     out_path = Path(out_path)
     out_path.parent.mkdir(parents=True, exist_ok=True)
-    n_params = _count_params(payload)
     header = (
         _GEN_HEADER
         + f"// teacher={payload['teacher']} · {n_params} params · "
@@ -249,30 +234,15 @@ def _make_fixture(
     consistent with the weights emitted alongside it. The JS parity test replays each
     case through ``bcForward.js`` and asserts it reproduces these logits."""
     g = torch.Generator().manual_seed(seed)
-    a = config.max_areas
     cases = []
     for _ in range(n_cases):
-        p = int(torch.randint(2, 8, (1,), generator=g).item())
-        n_attacks = int(torch.randint(0, 6, (1,), generator=g).item())
-        e = n_attacks + 1  # + trailing STOP
-
-        nodes = torch.rand(1, a, config.node_features, generator=g)
-        nodes[0, :, EdgePolicyNet.PRESENT_COL] = (torch.rand(a, generator=g) > 0.3).float()
-        nodes[0, 0, :] = 0.0  # sentinel id 0 absent
-        players = torch.rand(1, p, config.player_features, generator=g)
-        board = torch.rand(1, config.board_features, generator=g)
-
-        edge_feat = torch.rand(e, config.edge_features, generator=g)
-        edge_from = torch.randint(1, a, (e,), generator=g)
-        edge_to = torch.randint(1, a, (e,), generator=g)
-        edge_feat[-1] = 0.0  # STOP edge: zero all features ...
-        edge_feat[-1, 3] = 1.0  # ... except isStop (col 3, width-agnostic across versions)
-        edge_from[-1] = 0
-        edge_to[-1] = 0
-        edge_batch = torch.zeros(e, dtype=torch.int64)
-
+        seats = int(torch.randint(2, 8, (1,), generator=g).item())
+        attacks = int(torch.randint(0, 6, (1,), generator=g).item())
+        inputs = make_example(config, [attacks + 1], seats, generator=g)
+        nodes, players, board, edge_feat, edge_from, edge_to, _ = inputs
+        nodes[0, 0, :] = 0.0  # The JS encoder reserves territory 0 as the absent sentinel.
         with torch.no_grad():
-            logits, value = model(nodes, players, board, edge_feat, edge_from, edge_to, edge_batch)
+            logits, value = model(*inputs)
 
         cases.append(
             {
@@ -313,33 +283,30 @@ def _build_payload(model: EdgePolicyNet, config: ModelConfig, ckpt: dict) -> dic
 
 
 def export(
-    ckpt_path: str | Path,
+    ckpt_path: str | Path | dict,
     out_path: str | Path,
     fixture_path: str | Path | None = None,
     *,
     packed: bool = True,
 ) -> Path:
-    # weights_only=True: BC/repacked-PPO checkpoints are tensors + a plain
-    # dict/str/num payload (same contract load_bc_checkpoint loads), so this avoids the
-    # arbitrary-code unpickler and stays consistent with the rest of the pipeline.
-    ckpt = torch.load(ckpt_path, map_location="cpu", weights_only=True)
+    """Export a checkpoint file or a live, repacked PPO snapshot.
 
-    # Fail fast on an encoding-version skew: the JS encoder/forward only support the
-    # current version, and makeBC rejects a mismatch at load — catch it here so a stale
-    # checkpoint never produces a silently-wrong weights module.
+    A league snapshot already holds its tensors in memory. Disk exports
+    still pass through the restricted PyTorch loader.
+    """
+    in_memory = isinstance(ckpt_path, dict)
+    ckpt = ckpt_path if in_memory else torch.load(ckpt_path, map_location="cpu", weights_only=True)
     ev = ckpt.get("encoding_version")
     if ev != EXPECTED_ENCODING_VERSION:
+        source = "live snapshot" if in_memory else ckpt_path
         raise ValueError(
-            f"checkpoint encoding_version={ev!r} != {EXPECTED_ENCODING_VERSION} ({ckpt_path}); "
+            f"checkpoint encoding_version={ev!r} != {EXPECTED_ENCODING_VERSION} ({source}); "
             "re-export from a checkpoint matching the current JS encoding "
             "(src/arena/encodeObservation.js / dicewars_bc.manifest)."
         )
 
-    config = ModelConfig(**ckpt["config"])
-    model = EdgePolicyNet(config)
-    model.load_state_dict(ckpt["state_dict"])
-    model.eval()
-
+    model = EdgePolicyNet.from_checkpoint(ckpt)
+    config = model.config
     payload = _build_payload(model, config, ckpt)
     out_path = _emit_js(payload, out_path, packed=packed)
 

@@ -17,16 +17,11 @@ import { argmax, forward } from './bcForward.js';
  */
 export function makePolicyBot({ policy, stopBias = 0, onDecision }) {
   assertPolicyEncodingCompatible(policy, 'makePolicyBot');
-  const ctx = { maxAreas: policy.config.maxAreas };
   return function bc(botState) {
-    const encoded = encodeObservationForInference(botState, ctx);
+    const encoded = encodeObservationForInference(botState);
     const { logits } = forward(policy, encoded);
 
-    /*
-     * The encoder appends exactly one trailing STOP edge (moves[last] === null), so the
-     * STOP logit is the last one. Assert that invariant before shifting it, so a future
-     * encoder change biases nothing silently rather than mis-steering a real attack edge.
-     */
+    // Guard the trailing STOP edge before applying the bias.
     const stopIdx = logits.length - 1;
     if (encoded.moves[stopIdx] !== null) {
       throw new Error(
@@ -35,10 +30,6 @@ export function makePolicyBot({ policy, stopBias = 0, onDecision }) {
     }
     logits[stopIdx] -= stopBias;
 
-    /*
-     * moves[i] is {from,to} for an attack, null for the STOP edge — so argmax → STOP
-     * naturally returns null (end turn). No masking needed: every edge is legal.
-     */
     const choice = argmax(logits);
     if (onDecision) onDecision(choice === stopIdx);
     return encoded.moves[choice];

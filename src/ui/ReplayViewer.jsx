@@ -1,16 +1,11 @@
-/**
- * The replay controls are shared by the standalone viewer and the live
- * canvas overlay. In the overlay the renderer fits the empty map slot.
- *
- * @module ui/ReplayViewer
- */
 import { useEffect, useRef, useState } from 'preact/hooks';
+import { useEscape, useMountFocus } from './hooks/navigation.js';
 import { competitorIndex } from '../arena/competitiveRoster.js';
 import { getReplayLength } from '../arena/replayFormat.js';
 import { sharedReplayLink } from '../controller/sharedReplay.js';
 import { createGame, replayGame } from '../engine/GameRunner.js';
 import { SetupDialog } from './SetupDialog.jsx';
-import { copyText } from './copyText.js';
+import { copyText, useCopyField } from './copyText.js';
 import { TableIcon, SeatBadge } from './tabletopIcons.jsx';
 import './mapPreview.css';
 import './replay.css';
@@ -35,52 +30,36 @@ function MediaIcon({ name }) {
 // actions and the current frame. Even after dragging straight to the end,
 // stepping back then costs at most 49 actions, and playing forward costs one.
 const CHECKPOINT = 50;
-function frameAt(replay, index, frames) {
-  if (!frames.size) frames.set(0, createGame({ ...replay.config, recordHistory: false }));
-  if (frames.has(index)) return frames.get(index);
+function frameAt(cache, index) {
+  const { replay, checkpoints } = cache;
+  if (!checkpoints.length) checkpoints.push(createGame({ ...replay.config, recordHistory: false }));
 
-  let start = 0;
-  for (const key of frames.keys()) {
-    if (key < index && key > start) start = key;
-  }
-  let state = frames.get(start);
-  for (const key of frames.keys()) {
-    if (key % CHECKPOINT !== 0) frames.delete(key);
+  // Checkpoints are contiguous from zero. Skip directly to the nearest one
+  // unless the last displayed frame gives us a shorter path forward.
+  const block = Math.min(Math.floor(index / CHECKPOINT), checkpoints.length - 1);
+  let start = block * CHECKPOINT;
+  let state = checkpoints[block];
+  if (cache.index > start && cache.index <= index) {
+    start = cache.index;
+    state = cache.state;
   }
   while (start < index) {
     const end = Math.min(index, start + CHECKPOINT - (start % CHECKPOINT));
     state = replayGame(state, replay.actions.slice(start, end));
-    frames.set(end, state);
+    if (end % CHECKPOINT === 0) checkpoints.push(state);
     start = end;
   }
+  cache.index = index;
+  cache.state = state;
   return state;
 }
 
 const COPY_FAILED = 'Copy failed';
 
-/*
- * Without a clipboard (an insecure context, some webviews) or with the write
- * refused, the link is revealed in a readonly field below the deck, focused and
- * selected, so it can still be copied by hand. `copyText` is shared with the
- * Daily Conquest result block, which falls back the same way.
- */
+// A blocked clipboard reveals a selected field for manual copying.
 function CopyLink({ replay }) {
   const [feedback, setFeedback] = useState('');
-  // `{ link }`, a new object per failure, so every failure selects it again.
-  const [fallback, setFallback] = useState(null);
-  const field = useRef(null);
-  // A link revealed for one replay is not the link for the next.
-  useEffect(() => {
-    setFallback(null);
-  }, [replay]);
-  // After the commit: on the first failure the field does not exist before it.
-  // The field follows the button in tab order, so focusing it moves the
-  // keyboard one step on, to where Ctrl+C works.
-  useEffect(() => {
-    if (!fallback) return;
-    field.current?.focus();
-    field.current?.select();
-  }, [fallback]);
+  const [field, showText] = useCopyField(replay);
   useEffect(() => {
     if (!feedback) return undefined;
     const timeout = setTimeout(() => setFeedback(''), 2500);
@@ -105,7 +84,7 @@ function CopyLink({ replay }) {
       onCopied: () => setFeedback('Copied!'),
       onFailed: err => {
         console.error('[ReplayViewer] Share failed:', err);
-        setFallback({ link });
+        showText(link);
         announce(COPY_FAILED);
       },
     });
@@ -122,13 +101,11 @@ function CopyLink({ replay }) {
           )}
         </span>
       </button>
-      {fallback && (
+      {field && (
         <input
-          ref={field}
+          {...field}
           className="replay-link"
           type="text"
-          readOnly
-          value={fallback.link}
           aria-label="Replay link, ready to copy"
         />
       )}
@@ -136,25 +113,7 @@ function CopyLink({ replay }) {
   );
 }
 
-/**
- * @param {Object} props
- * @param {import('../arena/replayFormat.js').Replay} props.replay
- * @param {Function} [props.onStateChange] - Publish the reconstructed frame to the renderer
- * @param {() => void} props.onBack - Return to the source of the replay
- * @param {boolean} [props.overlay] - Reserve space for the canvas between the header and controls
- * @param {Function} [props.boardRef] - Map slot for Pixi
- * @param {boolean} [props.colorBlind]
- * @param {import('preact').ComponentChildren} [props.settings]
- */
-export function ReplayViewer({
-  replay,
-  onStateChange,
-  onBack,
-  overlay = false,
-  boardRef,
-  colorBlind,
-  settings,
-}) {
+export function ReplayViewer({ replay, onStateChange, onBack, boardRef, colorBlind, settings }) {
   const total = getReplayLength(replay);
   const { bots = [], winner = null, turnCount = 0 } = replay.metadata;
   const playerCount = replay.config.playerCount ?? bots.length;
@@ -170,39 +129,24 @@ export function ReplayViewer({
   const [speed, setSpeed] = useState(1);
   const [showPlayers, setShowPlayers] = useState(false);
   const [error, setError] = useState(null);
-  const primary = useRef(null);
-  const frames = useRef(new Map());
-  const source = useRef(replay);
+  const primary = useMountFocus();
+  useEscape(showPlayers ? null : onBack);
+  const frames = useRef({ replay, checkpoints: [] });
 
   function seek(step) {
     setPlayback({ index: step, playing: false });
   }
 
   useEffect(() => {
-    primary.current?.focus({ preventScroll: true });
-  }, []);
-
-  useEffect(() => {
-    if (showPlayers) return undefined;
-    // Settings handles Escape on document before it reaches window.
-    const back = event => {
-      if (event.key === 'Escape' && !event.defaultPrevented) onBack();
-    };
-    window.addEventListener('keydown', back);
-    return () => window.removeEventListener('keydown', back);
-  }, [onBack, showPlayers]);
-
-  useEffect(() => {
-    if (source.current !== replay) {
-      source.current = replay;
-      frames.current.clear();
+    if (frames.current.replay !== replay) {
+      frames.current = { replay, checkpoints: [] };
       seek(0);
       setError(null);
       if (index !== 0) return;
     }
     if (!onStateChange) return;
     try {
-      onStateChange(frameAt(replay, index, frames.current));
+      onStateChange(frameAt(frames.current, index));
       setError(null);
     } catch (err) {
       console.error('[ReplayViewer] State reconstruction failed:', err);
@@ -224,7 +168,7 @@ export function ReplayViewer({
   }, [playing, speed, total]);
 
   return (
-    <main className="dw-replay" aria-labelledby="replay-title" data-overlay={overlay || undefined}>
+    <main className="dw-replay" aria-labelledby="replay-title">
       <div className="replay-layout">
         <header className="preview-header">
           <button
@@ -260,7 +204,7 @@ export function ReplayViewer({
             <TableIcon name="chevron" />
           </button>
         </header>
-        {overlay && <div className="replay-map" aria-hidden="true" ref={boardRef} />}
+        <div className="replay-map" aria-hidden="true" ref={boardRef} />
         <section className="tt-card replay-deck" aria-label="Playback controls">
           {error && <p role="alert">{error}</p>}
           <label className="replay-progress">

@@ -1477,3 +1477,20 @@ community bots. README bot-table rows + persona paragraph updated to the same th
 framing ("strongest net the game ships" → "strongest net head-to-head"). Heuristic descriptions
 untouched (technique-only, nothing contradicted); difficulty-mode blurbs already
 matrix-consistent; `STRENGTH_ORDER`/competitive surfaces unchanged.
+
+---
+
+## 2026-12-20 — Runtime equivalence against `5e5a70d8`
+
+All seven heuristic bots matched on 11,717 positions each. For Lookahead, the earlier
+D-7 code differed on 60 of 6,175 sampled game positions (seeds 1–800, 2–10 seats).
+The streamlined model forward pass matched all 4,190 comparisons, including Large
+boards with a full-height input. The 810-game strength regression check passed.
+
+Self-play seeds 33–64 with `2xLookahead,Strategist,Default` gave identical actions with
+one and three workers. The nine encoded blobs and manifest matched byte for byte
+(6,373 steps, 46,441 edges). The shipped weights and parity fixtures are unchanged.
+
+Two valid CPU checkpoints produced byte-identical ONNX graphs and sidecars. A model
+with NaN outputs previously recorded zero error and passed verification. It now fails
+and leaves the previous model and sidecar in place.

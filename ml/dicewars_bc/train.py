@@ -3,10 +3,9 @@
     python -m dicewars_bc.train --corpus ../data/selfplay/encoded/corpus-fullfield-300
     python -m dicewars_bc.train --corpus <dir> --epochs 20 --batch-size 512 --device cuda
 
-The default headline metric is **policy accuracy** (top-1 move-match with the
-teacher), the imitation-fidelity proxy the Phase-2 gate rests on; the best-val-
-accuracy model is checkpointed and ``export_onnx.py`` turns it into the in-browser
-model.
+By default, checkpoint the best validation top-1 accuracy against the teacher.
+Export the result with ``dicewars_bc.export_weights`` for the game or
+``dicewars_bc.export_onnx`` for ONNX consumers.
 
 **STOP-de-bias retrain (``--select-by stop-cal``).** The vanilla clone over-predicts
 STOP (~68% on val vs the teacher's ~45%; ~71% realized in the arena) and turtles.

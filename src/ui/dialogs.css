@@ -303,21 +303,7 @@
     transform: translateY(-5px) scale(0.98);
   }
 }
-/*
- * Forced colours drop the fill and inset ring that mark the pressed option (#247).
- * `forced-color-adjust: none` stops the browser painting a Canvas backplate
- * behind the label, which would hide HighlightText on Highlight.
- */
-@media (forced-colors: active) {
-  .dw-set-opt[aria-pressed='true'] {
-    forced-color-adjust: none;
-    background: Highlight;
-    color: HighlightText;
-    border-color: Highlight;
-    box-shadow: none;
-  }
-}
-/* Forced colours on the light or dark Canvas surface (#262). */
+
 @media (forced-colors: active) {
   /* A borderless option read as plain text next to its Highlight sibling. */
   .dw-set-opt {

@@ -63,12 +63,11 @@ export function SettingsPanel({ store, preferencesManager }) {
   // KeyboardController stands down while Settings is open. Board presses still reach
   // handleTerritoryClick, but confirmAttack refuses to roll while settingsOpen is set.
   // Clear the flag even if an error boundary unmounts the dropdown.
-  const open = useGameStore(store, s => s.settingsOpen);
+  const [open, prefs] = useGameStore(store, s => [s.settingsOpen, s.preferences || PREF_DEFAULTS]);
   const setOpen = useCallback(value => store.setState({ settingsOpen: value }), [store]);
   useEffect(() => () => store.setState({ settingsOpen: false }), [store]);
   const wrapperRef = useRef(null);
   const triggerRef = useRef(null);
-  const prefs = useGameStore(store, s => s.preferences) || PREF_DEFAULTS;
 
   useEffect(() => {
     if (!open) return;

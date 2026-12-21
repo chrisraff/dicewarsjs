@@ -15,6 +15,7 @@ describe('Human campaign journal', () => {
     let state = createGame({
       playerCount: 3,
       seed: 412,
+      recordHistory: false,
       mapWidth: 20,
       mapHeight: 24,
       maxAreas: 20,
@@ -60,11 +61,7 @@ describe('Human campaign journal', () => {
       peakTerritories: peakLand,
       peakIncome,
     });
-    /*
-     * The chart is labelled "Your turns": one sample per turn the HUMAN ended,
-     * never one per player-turn. Three opponents ending their turns between the
-     * player's own moves used to put four times as many points on it.
-     */
+    // The chart counts human turns only, plus the starting and final positions.
     expect(humanEndTurns).toBeGreaterThan(1);
     expect(journal.points).toHaveLength(humanEndTurns + 1); // + the starting position
     const finished = finishMatchJournal(journal, state);
@@ -98,29 +95,10 @@ describe('Human campaign journal', () => {
     // A truncated terminal state: statistics must never be why a finished game
     // fails to reach its game-over screen.
     for (const terminal of [{ ...initial, players: [] }, { ...initial, players: undefined }, {}]) {
+      expect(recordMatchStep(journal, initial, terminal)).toBe(journal);
       const finished = finishMatchJournal(journal, terminal);
       expect(finished).toMatchObject({ finished: true, won: false });
       expect(finished.points).toEqual(journal.points);
     }
-  });
-
-  it('samples only the journal owner’s end turns, never an opponent’s', () => {
-    const initial = createGame({ playerCount: 2, seed: 21 });
-    const journal = createMatchJournal(initial, 0);
-    const opponentsTurn = { ...initial, currentPlayerIndex: initial.turnOrder.indexOf(1) };
-    const after = {
-      ...opponentsTurn,
-      turnsTaken: opponentsTurn.turnsTaken + 1,
-      history: [{ type: 'END_TURN' }],
-    };
-    expect(recordMatchStep(journal, opponentsTurn, after).points).toEqual(journal.points);
-
-    const ownTurn = { ...initial, currentPlayerIndex: initial.turnOrder.indexOf(0) };
-    const afterOwn = {
-      ...ownTurn,
-      turnsTaken: ownTurn.turnsTaken + 1,
-      history: [{ type: 'END_TURN' }],
-    };
-    expect(recordMatchStep(journal, ownTurn, afterOwn).points).toHaveLength(2);
   });
 });

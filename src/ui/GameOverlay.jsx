@@ -6,15 +6,6 @@ import { seatLabel } from './SupplyStatus.jsx';
 import { StackIcon } from './StackIcon.jsx';
 import { TableIcon, seatColor } from './tabletopIcons.jsx';
 
-function Fighter({ owner, count, name, colorBlind, mode }) {
-  return (
-    <span className="tt-fighter" style={{ '--seat': seatColor(owner, colorBlind) }}>
-      <StackIcon owner={owner} count={count} colorBlind={colorBlind} mode={mode} />
-      <b title={name}>{name}</b>
-    </span>
-  );
-}
-
 function Forecast({ preview, names, prefs }) {
   const colorBlind = prefs.colorBlindMode;
   // Keep exact counts on both sides even when the board shows stacks.
@@ -32,6 +23,14 @@ function Forecast({ preview, names, prefs }) {
   } = preview;
   const name = seatLabel(names, defender);
   const chance = formatWinChance(probability);
+  function fighter(owner, count, label) {
+    return (
+      <span className="tt-fighter" style={{ '--seat': seatColor(owner, colorBlind) }}>
+        <StackIcon owner={owner} count={count} colorBlind={colorBlind} mode={mode} />
+        <b title={label}>{label}</b>
+      </span>
+    );
+  }
   return (
     <div className="tt-forecast" role="group" aria-label="Attack preview">
       <span id="dw-forecast" className="sr-only">
@@ -40,21 +39,9 @@ function Forecast({ preview, names, prefs }) {
         {projectedReinforcements} on a win.
       </span>
       <div className="tt-fighters" aria-hidden="true">
-        <Fighter
-          owner={attacker}
-          count={attackerDice}
-          name="You"
-          colorBlind={colorBlind}
-          mode={mode}
-        />
+        {fighter(attacker, attackerDice, 'You')}
         <TableIcon name="swords" />
-        <Fighter
-          owner={defender}
-          count={defenderDice}
-          name={name}
-          colorBlind={colorBlind}
-          mode={mode}
-        />
+        {fighter(defender, defenderDice, name)}
       </div>
       <div className="tt-chance" aria-hidden="true">
         <span className="tt-label">Win chance</span>
@@ -78,111 +65,75 @@ function Forecast({ preview, names, prefs }) {
   );
 }
 
-function Status({ icon, heading, children }) {
+function status(icon, heading, description) {
   return (
     <div className="tt-status">
       <TableIcon name={icon} />
       <div>
         <strong>{heading}</strong>
-        <p>{children}</p>
+        <p>{description}</p>
       </div>
     </div>
   );
 }
 
-function TurnPrompt({
-  game,
-  turn,
-  awaiting,
-  group,
-  noAttacks,
-  rolling,
-  spectator,
-  rollOnReselect,
-  reinforcing,
-}) {
+function turnPrompt(props, rolling, noAttacks) {
+  const { game, current, human, names, group, awaiting, prefs, reinforcingSeat } = props;
   if (group) {
     const n = group.ids.length;
-    return (
-      <Status icon="link" heading={n === 1 ? '1 connected land' : `${n} connected lands`}>
-        Each earns one die at turn end.
-      </Status>
+    return status(
+      'link',
+      n === 1 ? '1 connected land' : `${n} connected lands`,
+      'Each earns one die at turn end.'
     );
   }
-  if (rolling)
-    return (
-      <Status icon="roll" heading="Rolling dice…">
-        Ties go to the defender.
-      </Status>
-    );
+  if (rolling) return status('roll', 'Rolling dice…', 'Ties go to the defender.');
+  const turn = current === human ? null : seatLabel(names, current);
   if (game.winner != null)
-    return (
-      <Status icon="crown" heading={turn ? `${turn} wins!` : 'You win!'}>
-        All territories conquered.
-      </Status>
+    return status('crown', turn ? `${turn} wins!` : 'You win!', 'All territories conquered.');
+
+  // During reinforcement the engine has already advanced to the next seat (#252).
+  if (reinforcingSeat != null) {
+    if (reinforcingSeat === human)
+      return status('link', 'Reinforcing…', 'Placing dice on your territories.');
+    return status(
+      'link',
+      `${seatLabel(names, reinforcingSeat)} is reinforcing…`,
+      'Placing dice on their territories.'
     );
-  /*
-   * End-of-turn reinforcements (#252). The store has already moved the turn on,
-   * so `turn` names the NEXT seat here. `reinforcing` names the seat that just
-   * ended, and it stays set until the next turn opens.
-   */
-  if (reinforcing)
-    return reinforcing.own ? (
-      <Status icon="link" heading="Reinforcing…">
-        Placing dice on your territories.
-      </Status>
-    ) : (
-      <Status icon="link" heading={`${reinforcing.name} is reinforcing…`}>
-        Placing dice on their territories.
-      </Status>
-    );
+  }
   if (turn)
-    return (
-      <Status icon="target" heading={`${turn} is thinking…`}>
-        {spectator ? 'Watching the game' : 'Waiting for your turn'}
-      </Status>
+    return status(
+      'target',
+      `${turn} is thinking…`,
+      human === null ? 'Watching the game' : 'Waiting for your turn'
     );
-  // The player's seat with input not yet open. The reinforcement before it is
-  // covered above, so this is only the moment before the turn starts.
-  if (!awaiting)
-    return (
-      <Status icon="target" heading="Your turn">
-        Getting the board ready…
-      </Status>
-    );
+  if (!awaiting) return status('target', 'Your turn', 'Getting the board ready…');
   if (awaiting === 'selectTo')
-    return (
-      <Status icon="target" heading="Choose a target">
-        {rollOnReselect
-          ? 'Select an adjacent enemy to preview, then again to roll.'
-          : 'Select an adjacent enemy to preview the attack.'}
-      </Status>
+    return status(
+      'target',
+      'Choose a target',
+      prefs.rollOnReselect !== 'off'
+        ? 'Select an adjacent enemy to preview, then again to roll.'
+        : 'Select an adjacent enemy to preview the attack.'
     );
 
   const last = game.history?.at(-1);
   if (last?.type === 'ATTACK' && last.result) {
     const { success, attackerRoll, defenderRoll } = last.result;
-    return (
-      <Status
-        icon="swords"
-        heading={`${success ? 'Captured' : 'Defender held'} · ${attackerRoll.total} to ${defenderRoll.total}`}
-      >
-        {noAttacks
-          ? 'No attacks available. End your turn to reinforce.'
-          : 'Choose another stack or end your turn.'}
-      </Status>
+    return status(
+      'swords',
+      `${success ? 'Captured' : 'Defender held'} · ${attackerRoll.total} to ${defenderRoll.total}`,
+      noAttacks
+        ? 'No attacks available. End your turn to reinforce.'
+        : 'Choose another stack or end your turn.'
     );
   }
-  if (noAttacks)
-    return (
-      <Status icon="end" heading="No attacks available">
-        End your turn to reinforce.
-      </Status>
-    );
-  return (
-    <Status icon="target" heading="Choose your stack">
-      Pick one of your territories with at least two dice.
-    </Status>
+  if (noAttacks) return status('end', 'No attacks available', 'End your turn to reinforce.');
+  return status(
+    'target',
+    'Choose your stack',
+    'Pick one of your territories with at least two dice.'
   );
 }
 
@@ -194,32 +145,27 @@ function returnToBoard(event, id) {
   }
 }
 
-export function GameOverlay({
-  store,
-  controller,
-  game,
-  names,
-  current,
-  human,
-  prefs,
-  awaiting,
-  pendingAttack,
-  group,
-  reinforcingSeat = null,
-  rollRef,
-}) {
-  const noAttacks = useGameStore(store, s => s.noValidMoves);
-  const rolling = useGameStore(store, s => s.animationPhase === 'battle');
-  const source = useGameStore(store, s => s.selectedFrom);
+export function GameOverlay(props) {
+  const {
+    store,
+    controller,
+    game,
+    names,
+    current,
+    human,
+    prefs,
+    awaiting,
+    pendingAttack,
+    group,
+    rollRef,
+  } = props;
+  const [noAttacks, rolling, source] = useGameStore(store, s => [
+    s.noValidMoves,
+    s.animationPhase === 'battle',
+    s.selectedFrom,
+  ]);
   const preview = group ? null : pendingAttack;
   const own = current === human;
-  const turn = own ? null : seatLabel(names, current);
-  const reinforcing =
-    reinforcingSeat == null
-      ? null
-      : reinforcingSeat === human
-        ? { own: true }
-        : { own: false, name: seatLabel(names, reinforcingSeat) };
   const inspecting = group || (own && awaiting === 'selectTo');
   const showKey = preview && prefs.showConnections !== 'off';
   const returnArea = group ? (pendingAttack?.to ?? source ?? group.ids[0]) : source;
@@ -261,17 +207,7 @@ export function GameOverlay({
           </>
         ) : (
           <>
-            <TurnPrompt
-              game={game}
-              turn={turn}
-              awaiting={awaiting}
-              group={group}
-              noAttacks={noAttacks}
-              rolling={rolling}
-              spectator={human === null}
-              rollOnReselect={prefs.rollOnReselect !== 'off'}
-              reinforcing={reinforcing}
-            />
+            {turnPrompt(props, rolling, noAttacks)}
             {rolling && <div className="tt-roll-zone" ref={rollRef} aria-hidden="true" />}
             {/* Keep Clear above the dock while inspecting a pending attack.
                 Otherwise a second tap on Clear would land on Roll dice. */}
@@ -291,7 +227,7 @@ export function GameOverlay({
             aria-disabled={awaiting ? undefined : 'true'}
             aria-keyshortcuts={awaiting ? 'E' : undefined}
             title={awaiting ? 'End turn (E)' : undefined}
-            onClick={awaiting ? () => controller.endHumanTurn() : undefined}
+            onClick={awaiting ? controller.endHumanTurn : undefined}
           >
             End turn
             <TableIcon name="end" />

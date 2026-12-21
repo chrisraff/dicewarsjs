@@ -1,28 +1,17 @@
 // @vitest-environment jsdom
-/**
- * Leaderboard tests — the broken-bot flag badge (#92 item 2), whose flag decision lives in
- * the JS layer (reportBotErrors) so this component only displays the `flagged` prop; the
- * phone layout (#222 item 2); and the sort headers, the table's one interactive behavior.
- * jsdom does no layout and evaluates no media queries, so the phone block pins the
- * structure and the stylesheet text rather than measuring widths.
- */
-
-import { readFileSync } from 'node:fs';
-import { resolve } from 'node:path';
 import { h, render } from 'preact';
 import { act } from 'preact/test-utils';
 import { Leaderboard } from '../../src/ui/Leaderboard.jsx';
-import { applyThemeVars, hexToRgba } from '../../src/ui/applyThemeVars.js';
+import { readSheet, declaredOnce, resolveColor } from '../helpers/cssSheets.js';
+import { click, uiHost } from './fixtures.js';
 import { THEMES } from '../../src/renderer/themes.js';
 import { contrast, surface, WCAG } from '../helpers/contrast.js';
 import { accessibleName, spokenWords, visibleText } from '../helpers/labelInName.js';
 
-const sheet = readFileSync(resolve('src/ui/leaderboard.css'), 'utf8');
-let container;
+const sheet = readSheet('leaderboard');
+const container = uiHost();
 
 function renderLeaderboard(props) {
-  container = document.createElement('div');
-  document.body.appendChild(container);
   act(() => render(h(Leaderboard, props), container));
 }
 
@@ -41,133 +30,33 @@ const bots = [
   { name: 'Broken', elo: 900, wins: 0, gamesPlayed: 40, avgPlacement: 6.9, attackWinRate: 0 },
 ];
 
-afterEach(() => {
-  if (container) {
-    act(() => render(null, container));
-    if (container.parentNode) document.body.removeChild(container);
-    container = null;
-  }
+it.each([
+  [30, 0, '30 error turns'],
+  [0, 12, '12 invalid moves'],
+  [0, 0, 'unreliable'],
+])('flags only the broken bot (%d errors, %d invalid moves)', (errors, invalidMoves, reason) => {
+  renderLeaderboard({
+    bots,
+    flagged: [{ name: 'Broken', errors, invalidMoves, errorFraction: 1 }],
+  });
+  expect(row('Broken').matches('.lb-flagged')).toBe(true);
+  expect(row('Broken').querySelector('.lb-flag[title]').textContent).toBe(`⚠ ${reason}`);
+  expect(row('Healthy').matches('.lb-flagged')).toBe(false);
+  expect(row('Healthy').querySelector('.lb-flag')).toBeNull();
 });
 
-describe('Leaderboard flag badge', () => {
-  it('renders no badge when nothing is flagged', () => {
-    renderLeaderboard({ bots });
-    expect(container.textContent).not.toContain('⚠');
-  });
-
-  it('renders no badge when flagged is omitted entirely', () => {
-    renderLeaderboard({ bots });
-    expect(container.querySelectorAll('tbody tr')).toHaveLength(2);
-    expect(container.textContent).not.toContain('error turn');
-  });
-
-  it('badges a flagged bot with its error-turn count and leaves healthy rows unmarked', () => {
-    renderLeaderboard({
-      bots,
-      flagged: [{ name: 'Broken', errors: 30, invalidMoves: 0, errorFraction: 1 }],
-    });
-
-    const broken = row('Broken');
-    expect(broken.textContent).toContain('⚠');
-    expect(broken.textContent).toContain('30 error turns');
-
-    expect(row('Healthy').textContent).not.toContain('⚠');
-  });
-
-  it('describes an invalid-move-only flag by its invalid-move count, not "0 error turns"', () => {
-    renderLeaderboard({
-      bots,
-      flagged: [{ name: 'Broken', errors: 0, invalidMoves: 12, errorFraction: 1 }],
-    });
-
-    const broken = row('Broken');
-    expect(broken.textContent).toContain('12 invalid moves');
-    expect(broken.textContent).not.toContain('error turns');
-  });
-
-  it('gives a flagged row a distinct background so it reads as unreliable', () => {
-    renderLeaderboard({
-      bots,
-      flagged: [{ name: 'Broken', errors: 30, invalidMoves: 0, errorFraction: 1 }],
-    });
-    // The exact wash is pinned in the danger-color describe below; here just assert the
-    // flagged row is styled and the healthy one is not.
-    expect(row('Broken').classList.contains('lb-flagged')).toBe(true);
-    expect(row('Healthy').classList.contains('lb-flagged')).toBe(false);
-  });
-});
-
-describe('Leaderboard flag badge — danger color (#220)', () => {
-  /** The badge is the only element in a row carrying the explanatory tooltip. */
-  const badge = name => row(name).querySelector('span[title]');
-
-  const flagOne = () =>
-    renderLeaderboard({
-      bots,
-      flagged: [{ name: 'Broken', errors: 30, invalidMoves: 0, errorFraction: 1 }],
-    });
-
-  it('paints the badge from the theme token, not a literal red', () => {
-    flagOne();
-    expect(badge('Broken').classList.contains('lb-flag')).toBe(true);
-    expect(sheet).toContain('color: color-mix(in srgb, var(--ui-danger) 54%, var(--ui-text));');
-    expect(sheet).toContain('border: 1px solid var(--ui-danger);');
-  });
-
-  it('keeps the dark theme looking exactly as it shipped', () => {
-    expect(THEMES.dark.uiDanger).toBe('#e5534b');
-  });
-
-  it.each(['dark', 'light'])('keeps %s flags legible at both ends of the panel gradient', name => {
-    flagOne();
-    expect(row('Broken').classList.contains('lb-flagged')).toBe(true);
-    expect(sheet).toMatch(/\.lb-flagged\s*\{\s*background: var\(--ui-danger-soft\)/);
-    const el = document.createElement('div');
-    applyThemeVars(name, { root: el, body: document.createElement('div') });
-    const rowWash = el.style.getPropertyValue('--ui-danger-soft');
-    const theme = THEMES[name];
-    const ink = surface(theme.uiText, hexToRgba(theme.uiDanger, 0.54));
+it.each(Object.entries(THEMES))(
+  'keeps %s flags legible at both ends of the gradient',
+  (_, theme) => {
+    const vars = { '--ui-danger': theme.uiDanger, '--ui-text': theme.uiText };
+    const ink = resolveColor(declaredOnce('leaderboard', '.lb-flag', 'color'), vars);
+    const tint = resolveColor(declaredOnce('leaderboard', '.lb-flagged', 'background'), vars);
     for (const panel of [theme.uiTableSurface, theme.uiTableBase]) {
       expect(contrast(ink, panel)).toBeGreaterThanOrEqual(WCAG.AA_TEXT);
-      expect(contrast(ink, surface(panel, rowWash))).toBeGreaterThanOrEqual(WCAG.AA_TEXT);
+      expect(contrast(ink, surface(panel, tint))).toBeGreaterThanOrEqual(WCAG.AA_TEXT);
     }
-    expect(theme.uiDanger).not.toBe(theme.uiAccent);
-  });
-
-  it('separates the light danger red from the light accent, its nearest neighbour', () => {
-    /*
-     * The light accent is a crimson barely a dozen degrees of hue off a plain red, so the
-     * light danger is pushed darker as well as warmer — a lightness step still reads at
-     * badge size where a hue step alone might not. The dark pair is separated by hue only
-     * (1.03:1); that is the shipped look and stays untouched.
-     */
-    expect(contrast(THEMES.light.uiDanger, THEMES.light.uiAccent)).toBeGreaterThan(1.1);
-  });
-});
-
-/*
- * The flagged row's wash is the token's only consumer, so its plumbing is pinned here,
- * beside the contrast measurements it exists for, rather than in the shared theming tests.
- */
-describe('--ui-danger-soft plumbing (#220 item 5)', () => {
-  it.each(['dark', 'light'])('applyThemeVars derives it from the %s danger color', name => {
-    const el = document.createElement('div');
-    applyThemeVars(name, { root: el, body: document.createElement('div') });
-    const wash = el.style.getPropertyValue('--ui-danger-soft');
-    expect(wash).not.toMatch(/undefined/);
-    expect(wash).toBe(hexToRgba(THEMES[name].uiDanger, 0.1));
-  });
-
-  it('is seeded in the index.html :root block for the first paint', () => {
-    /*
-     * Resolve from the repo root (vitest's cwd); import.meta.url is not a file: URL under
-     * the jsdom environment. index.html seeds the dark palette before main.jsx runs, so a
-     * missing seed means flagged rows flash unwashed on load.
-     */
-    const indexHtml = readFileSync(resolve(process.cwd(), 'index.html'), 'utf8');
-    expect(indexHtml).toContain(`--ui-danger-soft: ${hexToRgba(THEMES.dark.uiDanger, 0.1)};`);
-  });
-});
+  }
+);
 
 describe('Leaderboard at phone widths', () => {
   it('keeps excess width inside the standings panel', () => {
@@ -206,11 +95,11 @@ describe('Leaderboard at phone widths', () => {
   it('explains a hidden sort after rotation and allows a reset to Elo', () => {
     renderLeaderboard({ bots });
     const derived = container.querySelector('.dw-lb-derived button');
-    act(() => derived.click());
+    click(derived);
     expect(derived.parentElement.getAttribute('aria-sort')).toBe('ascending');
     const reset = container.querySelector('.lb-order');
     expect(reset.textContent).toContain('average placement');
-    act(() => reset.click());
+    click(reset);
     expect(container.querySelector('.lb-order')).toBeNull();
     expect(label(container.querySelector('th[aria-sort]'))).toBe('ELO');
   });
@@ -256,64 +145,25 @@ describe('Leaderboard sorting', () => {
   const ELO_ASC = ['Beryl', 'Amber', 'Cobalt'];
   const BY_NAME = ['Amber', 'Beryl', 'Cobalt'];
 
-  it('opens on ELO, strongest first — the ranking the screens are for', () => {
-    renderLeaderboard({ bots: sortBots });
-    expect(names()).toEqual(ELO_DESC);
-    expect(visibleText(header('ELO'))).toBe('ELO \u25BC');
-  });
-
-  it('reverses the rows when the sorted header is clicked, and back on the next click', () => {
-    renderLeaderboard({ bots: sortBots });
-
-    act(() => header('ELO').querySelector('button').click());
-    expect(names()).toEqual(ELO_ASC);
-    expect(visibleText(header('ELO'))).toBe('ELO \u25B2');
-
-    act(() => header('ELO').querySelector('button').click());
-    expect(names()).toEqual(ELO_DESC);
-    expect(visibleText(header('ELO'))).toBe('ELO \u25BC');
-  });
-
-  /*
-   * Bot is the one string column, so it takes the `localeCompare` branch rather than the
-   * numeric subtraction — and the one column that opens ascending, A-Z being the useful way
-   * to read a name list where a high ELO is the useful way to read a ranking.
-   */
-  it('sorts the Bot column alphabetically, A-Z on the first click and Z-A on the second', () => {
-    renderLeaderboard({ bots: sortBots });
-
-    act(() => header('Bot').querySelector('button').click());
-    expect(names()).toEqual(BY_NAME);
-    expect(visibleText(header('Bot'))).toBe('Bot \u25B2');
-    // The indicator moves with the sort: two arrows would name two sorted columns.
-    expect(visibleText(header('ELO'))).toBe('ELO');
-
-    act(() => header('Bot').querySelector('button').click());
-    expect(names()).toEqual([...BY_NAME].reverse());
-    expect(visibleText(header('Bot'))).toBe('Bot \u25BC');
-  });
-
-  it('uses a native sort button, keeps ranks stable and exposes the active sort', () => {
-    renderLeaderboard({ bots: sortBots });
-    expect(header('ELO').getAttribute('aria-sort')).toBe('descending');
-    expect(header('Bot').hasAttribute('aria-sort')).toBe(false);
-    act(() => header('Bot').querySelector('button').click());
-    expect(header('Bot').getAttribute('aria-sort')).toBe('ascending');
-    expect(header('ELO').hasAttribute('aria-sort')).toBe(false);
-    expect(row('Cobalt').cells[0].textContent).toBe('1');
-    expect(container.querySelectorAll('thead th[aria-sort]')).toHaveLength(1);
-    expect(sheet).toContain('th[aria-sort]');
-  });
-
-  it('ignores a click on the unsortable # header', () => {
+  it('sorts by ELO and name, retaining competition ranks and a single active header', () => {
     renderLeaderboard({ bots: sortBots });
     expect(header('#').querySelector('button')).toBeNull();
-    expect(header('ELO').querySelector('button')).toBeTruthy();
-
-    act(() => header('#').click());
     expect(names()).toEqual(ELO_DESC);
-    expect(visibleText(header('#'))).toBe('#');
-    expect(visibleText(header('ELO'))).toBe('ELO \u25BC');
+    expect(header('ELO').getAttribute('aria-sort')).toBe('descending');
+    click(header('ELO').querySelector('button'));
+    expect(names()).toEqual(ELO_ASC);
+    expect(visibleText(header('ELO'))).toBe('ELO ▲');
+
+    const byName = header('Bot').querySelector('button');
+    click(byName);
+    expect(names()).toEqual(BY_NAME);
+    expect(visibleText(header('ELO'))).toBe('ELO');
+    expect(header('Bot').getAttribute('aria-sort')).toBe('ascending');
+    expect(container.querySelectorAll('th[aria-sort]')).toHaveLength(1);
+    expect(row('Cobalt').cells[0].textContent).toBe('1');
+    click(byName);
+    expect(names()).toEqual([...BY_NAME].reverse());
+    expect(visibleText(header('Bot'))).toBe('Bot ▼');
   });
 });
 

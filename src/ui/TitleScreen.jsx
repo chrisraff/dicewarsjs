@@ -2,7 +2,8 @@
  * The New game screen. Keep edits local until the player asks for a preview.
  * The controller remembers that setup so Back can reconstruct it.
  */
-import { useEffect, useRef, useState } from 'preact/hooks';
+import { useState } from 'preact/hooks';
+import { useMountFocus } from './hooks/navigation.js';
 import {
   DEFAULT_MAP_SIZE,
   DEFAULT_LUCK,
@@ -64,7 +65,7 @@ function Choices({ label, detail, variant, children }) {
 }
 
 export function TitleScreen({ store, error, onStart, onNavigate, onRules, onDaily, settings }) {
-  const prefs = useGameStore(store, s => s.preferences);
+  const [prefs] = useGameStore(store, s => [s.preferences]);
   const config = store.getState().config;
   const [playerCount, setPlayerCount] = useState(config.playerCount ?? 7);
   const [mapSize, setMapSize] = useState(() =>
@@ -74,12 +75,7 @@ export function TitleScreen({ store, error, onStart, onNavigate, onRules, onDail
   const [luck, setLuck] = useState(() => initialLuck(config));
   const [customBots, setCustomBots] = useState(config.aiAssignments ?? []);
   const [editing, setEditing] = useState(false);
-  const startRef = useRef(null);
-
-  // The control that returned us to setup unmounts on every route back.
-  useEffect(() => {
-    startRef.current?.focus({ preventScroll: true });
-  }, []);
+  const startRef = useMountFocus();
 
   function selectMode(mode) {
     if (mode.id === LUCK_DIFFICULTY) {

@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import numpy as np
 import pytest
+from _fixtures import wire_config
 
 torch = pytest.importorskip("torch")
 pytest.importorskip("gymnasium")
@@ -35,25 +36,6 @@ from dicewars_ppo.policy import (  # noqa: E402
     repack_to_bc_checkpoint,
     warm_start_from_bc,
 )
-
-
-def _wire_config(**overrides) -> ModelConfig:
-    """A small ModelConfig at the live wire widths (feature widths must match)."""
-    base = dict(
-        max_areas=32,
-        node_features=NODE_W,
-        player_features=PLAYER_W,
-        board_features=BOARD_W,
-        edge_features=EDGE_W,
-        player_count=7,
-        # tiny hidden sizes keep the test fast; the policy is size-agnostic
-        node_hidden=16,
-        player_hidden=8,
-        context_hidden=24,
-        edge_hidden=16,
-    )
-    base.update(overrides)
-    return ModelConfig(**base)
 
 
 def _make_bc_checkpoint(cfg: ModelConfig, *, encoding_version: int = 3, seed: int = 0) -> dict:
@@ -123,7 +105,7 @@ def _state_dicts_equal(a: dict, b: dict) -> bool:
 
 
 def test_warm_start_loads_actor_from_checkpoint():
-    cfg = _wire_config()
+    cfg = wire_config()
     ckpt = _make_bc_checkpoint(cfg)
     policy = _build_warm_started(cfg, ckpt)
 
@@ -132,7 +114,7 @@ def test_warm_start_loads_actor_from_checkpoint():
 
 
 def test_fresh_scalar_critic_is_separate_from_bc_value_head():
-    cfg = _wire_config()
+    cfg = wire_config()
     policy = _build_warm_started(cfg, _make_bc_checkpoint(cfg))
 
     # The PPO critic is a fresh scalar head (context_hidden -> 1), NOT BC's
@@ -150,7 +132,7 @@ def test_fresh_scalar_critic_is_separate_from_bc_value_head():
 
 
 def test_forward_shapes_and_masking():
-    cfg = _wire_config()
+    cfg = wire_config()
     policy = _build_warm_started(cfg, _make_bc_checkpoint(cfg))
     obs, masks, n_edges = _fake_obs_batch(cfg)
 
@@ -166,7 +148,7 @@ def test_forward_shapes_and_masking():
 
 
 def test_distribution_zeros_the_pad_tail():
-    cfg = _wire_config()
+    cfg = wire_config()
     policy = _build_warm_started(cfg, _make_bc_checkpoint(cfg))
     obs, masks, n_edges = _fake_obs_batch(cfg)
 
@@ -195,7 +177,7 @@ def test_policy_forward_matches_bare_edgepolicynet():
     a perfectly valid masked distribution while silently breaking the warm-start;
     this is the regression pin for that class of bug.
     """
-    cfg = _wire_config()
+    cfg = wire_config()
     ckpt = _make_bc_checkpoint(cfg, seed=5)
     policy = _build_warm_started(cfg, ckpt)
     obs, _masks, n_edges = _fake_obs_batch(cfg)
@@ -236,7 +218,7 @@ def test_policy_forward_matches_bare_edgepolicynet():
 
 
 def test_evaluate_actions_and_predict_values_are_finite():
-    cfg = _wire_config()
+    cfg = wire_config()
     policy = _build_warm_started(cfg, _make_bc_checkpoint(cfg))
     obs, masks, _ = _fake_obs_batch(cfg)
 
@@ -252,7 +234,7 @@ def test_evaluate_actions_and_predict_values_are_finite():
 
 
 def test_repack_roundtrips_to_bare_edgepolicynet():
-    cfg = _wire_config()
+    cfg = wire_config()
     ckpt = _make_bc_checkpoint(cfg, seed=3)
     policy = _build_warm_started(cfg, ckpt)
 
@@ -272,7 +254,7 @@ def test_repack_roundtrips_to_bare_edgepolicynet():
 
 
 def test_load_bc_checkpoint_rejects_stale_encoding_version(tmp_path):
-    cfg = _wire_config(node_features=5, edge_features=4)  # stale encoding-v1 shapes
+    cfg = wire_config(node_features=5, edge_features=4)  # stale encoding-v1 shapes
     ckpt = _make_bc_checkpoint(cfg, encoding_version=1)
     path = tmp_path / "v1.pt"
     torch.save(ckpt, path)
@@ -281,7 +263,7 @@ def test_load_bc_checkpoint_rejects_stale_encoding_version(tmp_path):
 
 
 def test_build_policy_rejects_non_wire_config():
-    cfg = _wire_config(node_features=5)  # wrong width for the live wire
-    obs_space, act_space = _spaces(_wire_config())
+    cfg = wire_config(node_features=5)  # wrong width for the live wire
+    obs_space, act_space = _spaces(wire_config())
     with pytest.raises(ValueError, match="live wire contract"):
         build_policy(obs_space, act_space, cfg)

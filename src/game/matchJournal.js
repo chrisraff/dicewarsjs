@@ -17,35 +17,27 @@ export function createMatchJournal(state, playerId) {
 
 export function recordMatchStep(journal, before, after) {
   if (!journal || journal.finished) return journal;
-  /*
-   * Same rule as finishMatchJournal below: a seat missing from the state being
-   * recorded (a truncated or mocked state) costs this step's sample, not the
-   * game. Statistics must never be the reason an attack seam throws.
-   */
   const player = after?.players?.[journal.playerId];
   if (!player) return journal;
-  const action = after.history.at(-1);
+  // Only END_TURN increments turnsTaken. Reading the board deltas also works
+  // in the verifier, which deliberately runs without replay history.
+  const ended = after.turnsTaken !== before.turnsTaken;
   const ownTurn = before.turnOrder[before.currentPlayerIndex] === journal.playerId;
-  const attack = ownTurn && action?.type === 'ATTACK';
+  const attack = ownTurn && !ended;
+  const captured =
+    attack && player.territoryCount > before.players[journal.playerId].territoryCount;
   const newTurn = ownTurn && journal.lastTurn !== before.turnsTaken;
   return {
     ...journal,
     turns: journal.turns + Number(newTurn),
     lastTurn: ownTurn ? before.turnsTaken : journal.lastTurn,
     attacks: journal.attacks + Number(attack),
-    captures: journal.captures + Number(attack && action.result.success),
+    captures: journal.captures + Number(captured),
     peakTerritories: Math.max(journal.peakTerritories, player.territoryCount),
     peakIncome: Math.max(journal.peakIncome, player.largestGroup),
-    /*
-     * Sample once per completed turn OF THE PLAYER THIS JOURNAL IS ABOUT — not
-     * once per player-turn. The chart is labelled "Your turns", and sampling
-     * every seat's END_TURN put four samples on a four-player board where one
-     * turn had passed, drawing a saw of the opponents' captures between the
-     * player's own moves. Battles still contribute to the peaks, which is where
-     * a mid-turn high is recorded.
-     */
+    // The chart counts the human's turns, not every seat's turns.
     points:
-      ownTurn && action?.type === 'END_TURN'
+      ownTurn && ended
         ? [...journal.points, { turn: after.turnsTaken, territories: player.territoryCount }]
         : journal.points,
   };
@@ -53,12 +45,7 @@ export function recordMatchStep(journal, before, after) {
 
 export function finishMatchJournal(journal, state) {
   if (!journal || journal.finished) return journal;
-  /*
-   * The final sample is skipped rather than thrown over when the seat is gone
-   * from the state being finished against (a truncated or mocked terminal
-   * state): a statistics helper must never be the reason a finished game fails
-   * to reach the game-over screen. The journal still closes.
-   */
+  // A missing final sample cannot keep a completed match open.
   const player = state?.players?.[journal.playerId];
   return {
     ...journal,

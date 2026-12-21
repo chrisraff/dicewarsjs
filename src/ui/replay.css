@@ -1,43 +1,8 @@
-/* Share the map preview header and its compact breakpoints. */
-.dw-replay {
-  container: preview / size;
-  height: 100%;
-}
-
+/* The board slot, header and controls share the preview layout. */
 .replay-layout {
   --gap: clamp(10px, 2cqh, 24px);
-  height: 100%;
-  max-width: 1680px;
-  margin: auto;
-  display: grid;
-  grid-template-columns: minmax(0, 1fr);
-  grid-template-rows: auto minmax(0, 1fr) auto;
-  gap: var(--gap);
   padding: var(--gap) clamp(12px, 2.8cqw, 54px) max(18px, 3cqh, env(safe-area-inset-bottom));
   font-size: clamp(14px, min(1.64cqw, 2.5cqh), 20px);
-}
-
-.dw-replay:not([data-overlay]) .replay-layout {
-  grid-template-rows: auto auto;
-  align-content: safe center;
-  overflow: auto;
-  pointer-events: auto;
-}
-
-.dw-replay :is(.preview-header, .replay-deck) {
-  pointer-events: auto;
-}
-.dw-replay .tt-settings .dw-set-die {
-  min-width: 44px;
-  min-height: 44px;
-}
-.dw-replay :is(.preview-back, .replay-summary, .replay-speed button) {
-  cursor: pointer;
-  touch-action: manipulation;
-}
-.dw-replay :is(button, input):focus-visible {
-  outline: 3px solid var(--ui-text);
-  outline-offset: 3px;
 }
 
 .replay-summary {
@@ -220,11 +185,11 @@
 
 /* Leave enough vertical room for the board under a mobile browser bar. */
 @container preview (min-width: 440px) and (max-height: 460px) and (orientation: landscape) {
-  .dw-replay[data-overlay] .replay-layout {
+  .replay-layout {
     grid-template-columns: minmax(0, 1fr) clamp(272px, 39cqw, 330px);
     grid-template-rows: auto minmax(0, 1fr);
   }
-  .dw-replay[data-overlay] .replay-deck {
+  .replay-deck {
     align-self: center;
     max-height: 100%;
     overflow: auto;
@@ -247,22 +212,7 @@
     grid-column: 4;
   }
 }
-/*
- * Forced colours drop the fill and inset ring that mark the current speed (#247).
- * `forced-color-adjust: none` stops the browser painting a Canvas backplate
- * behind the label, which would hide HighlightText on Highlight.
- */
-@media (forced-colors: active) {
-  .replay-speed [aria-pressed='true'] {
-    forced-color-adjust: none;
-    background: Highlight;
-    color: HighlightText;
-    border-color: Highlight;
-    box-shadow: none;
-  }
-}
-/* An SVG keeps a colour set on itself under forced colours, so the lilac icon
-   stayed faint on a light Canvas (#262). */
+
 @media (forced-colors: active) {
   .replay-summary > .tt-icon {
     color: inherit;

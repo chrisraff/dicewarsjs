@@ -2,36 +2,38 @@
 
 Guidance for Claude Code, and for other agents through the `AGENTS.md` symlink, working in this repo.
 
-DiceWarsJS is a turn-based strategy game: players conquer territories on a hex grid by rolling dice to attack and defend. The modernization in `docs/MODERNIZATION_ROADMAP.md` is finished and the repo is modern-only: Vite + Vitest, PixiJS v8 and Preact on top of a pure `src/engine/`. No CreateJS code remains.
+DiceWarsJS is a turn-based strategy game on a hex grid. It uses Vite, Vitest, PixiJS v8 and Preact on top of a pure `src/engine/`.
 
 ## Commands
 
+Use Node.js 22.13 or newer in the 22.x series and run `npm ci` for a fresh install.
+
 ```bash
 npm run dev             # Vite dev server on port 3000
-npm run build           # production build; npm run preview serves it
+npm run build           # npm run preview serves dist/. Add -- --sourcemap to debug a build.
 npm test                # full Vitest suite, behind a machine-wide lock (see Testing)
 npx vitest run <path>   # only the tests for the area you changed
 npm run test:coverage   # coverage, with per-directory thresholds in vite.config.js
-npm run lint            # eslint . --ext .js,.jsx,.mjs (lint:fix applies fixes)
+npm run lint            # ESLint 10 includes JSX support (lint:fix applies fixes)
 npm run format:check    # prettier --check . as CI runs it (format writes)
 ```
 
 Bot tooling: `arena` (one seeded ELO ranking), `arena:sweep` (multi-seed mean win%/ELO with 95% CIs), `new-bot`, `validate-bot`, `benchmark-bot`, `validate-community-bots`, `tournament` (built-in plus community bots; persists ELO and the leaderboard). ML scripts are under [ML bot pipeline](#ml-bot-pipeline).
 
-**Before calling a task done**, `npm test`, `npm run lint` and `npm run build` pass, and `npm run test:coverage` stays above the thresholds in `vite.config.js`. New behavior comes with tests.
+**Before calling a task done**, `npm test`, `npm run lint` and `npm run build` pass, and `npm run test:coverage` stays above the thresholds in `vite.config.js`. New behavior comes with tests. The default suite includes a 36-game checkpoint smoke test. Run `CURVE_ACCEPTANCE=1 npx vitest run tests/scripts/strengthCurveE2E.test.js` for the full 810-game strength regression check.
 
 ## Architecture
 
 `docs/ARCHITECTURE.md` has the layer diagram and data flows. The entry point is `src/main.jsx`, loaded by `index.html`.
 
-- `src/engine/`: pure rules (`createGame`, `applyAction`, `getValidMoves`, `runAI`). No DOM; runs in Node and the browser. `applyAction` returns a new state and never mutates the old one.
+- `src/engine/`: pure rules (`createGame`, `applyAction`, `getValidMoves`, `runAI`). Use `isValidAttack` to check a single pair. No DOM; runs in Node and the browser. `applyAction` returns a new state and never mutates the old one.
 - `src/ai/`: built-in bots, `aiConfig.js` (the picker registry), `difficultyModes.js` (Easy/Standard/Hard lineups, validated against the picker at import; Custom is UI-only).
-- `src/arena/`: headless bot SDK. `competitiveRoster.js` (ordered bot metadata), `competitiveBots.js` (per-bot loaders for the playable field), `builtInBots.js` (full CLI field, Node only), match and tournament runners, `elo.js`, custom-bot compiling and validation, the replay format, `encodeObservation.js`.
+- `src/arena/`: headless bot SDK. `competitiveRoster.js` (ordered bot metadata), `competitiveBots.js` (per-bot loaders for the playable field), `builtInBots.js` (full CLI field, Node only), match and tournament runners, `elo.js`, custom-bot compiling and validation, the replay format, `encodeObservation.js`. `recordTrajectory` retains compact actions. Request `onStep` for live observations or rebuild them with `trajectoryFromReplay`.
 - `src/controller/`: `GameController.js` runs the loop (title → mapPreview → playing → gameOver), human input and step-by-step AI turns. Also `KeyboardController.js`, `canvasPointer.js`, `TitleAttractMode.js`.
-- `src/store/GameStore.js`: observable store (shallow-merge `setState`, error-isolated subscribers) shared by controller, renderer and UI. Components read it with `useGameStore`.
+- `src/store/GameStore.js`: observable store (shallow-merge `setState`, error-isolated subscribers) shared by controller, renderer and UI. Use `useGameStore(store, s => [s.first, s.second])` for a fixed tuple of related state values. Selectors read only the store.
 - `src/renderer/`: PixiJS (`GameRenderer`, `HexGridRenderer`, `DiceRenderer`, `BattleAnimation`, `themes.js`). `src/ui/`: Preact screens and HUD, routed by `App.jsx`. `src/audio/SoundManager.js`: Web Audio, lazy `AudioContext`.
 - `src/game/` + `server/daily-leaderboard/`: Daily Conquest (`docs/DAILY_CONQUEST.md`). The leaderboard is a Cloudflare Worker + D1, off unless `VITE_DAILY_LEADERBOARD_URL` is set.
-- `bots/`: sample bots. `community-bots/registry.json`: community bots. `ml/`: Python trainers.
+- `bots/`: sample bots. [`community-bots/registry.json`](community-bots/registry.json) holds all community bot metadata. See [submissions](community-bots/README.md). `ml/`: Python trainers.
 
 ## Bots
 
@@ -58,7 +60,7 @@ Two registries hide bots independently, and the sets differ on purpose: `hidden`
 - **Mounted outside the screen switch**: `RulesModal` (opened by `store.rulesOpen`; its capture-phase Escape runs before QuitConfirm's) and `ScreenReaderAnnouncer` (the only `role="status"` region). `useAnnouncer` speaks only on `playing`/`gameOver` and resets to `''` elsewhere, because a same-string `setState` is a no-op and the next game's identical line would go unspoken.
 - **Theming**: DOM screens use the `var(--ui-*)` variables that `applyThemeVars.js` writes; `getTheme` is for the PixiJS renderer only.
 - **Touch targets**: on a coarse pointer, compact controls are at least 40px tall and primary ones 44px; `tests/ui/touchTargets.test.js` pins them. Keep a selector's `@media (pointer: coarse)` `min-height` as its last `min-height` in the sheet. A later rule with the same specificity overrides it, even inside a layout media query: that is how Clear shrank to 36px on landscape phones.
-- **Bot screens.** Arena and Tournament share `BotCompetition`. Import only the data in `competitiveRoster.js` for setup and badges. `useCompetition` creates a worker on Start and terminates it on Stop, completion or unmount. Keep the engine, bot implementations and weights out of the picker. Give a visible bot a loader in `competitiveBots.js`, and never import a bot there statically: the worker loads only the bots a run seats, so a run downloads only those persona nets (#223). Bind a hidden bot in `builtInBots.js`.
+- **Bot screens.** Arena and Tournament share `BotCompetition`. Import only the data in `competitiveRoster.js` for setup and badges. `useCompetition` creates a worker on Start and terminates it on Stop, completion or unmount. Keep the engine, bot implementations and weights out of the picker. Give visible bots dynamic loaders in `competitiveBots.js` so only seated bots and their weights are fetched (#223). Bind hidden bots in `builtInBots.js`.
 - **Replay navigation.** `BotHub` stays mounted and hidden while its replay is open so Back can restore focus to the button that opened the replay, plus the scroll position, sort and results. Game over and shared links have separate return paths. `sharedReplay.js` validates copied recordings before playback. The viewer reconstructs boards with `recordHistory: false` and never runs bots.
 - **Attract mode**: `TitleAttractMode.js` plays behind `ATTRACT_SCREENS` (arena, tournament, leaderboard) with heuristic bots only (`ATTRACT_BOT_IDS`). The illustrated title hides the canvas and suspends Pixi drawing through `GameRenderer.setRendering`. Leave the ticker available to finish pending animations.
 - **Luck handicap** (#179): `config.luck` (0/1/2, `LUCK_LEVELS` in `src/utils/config.js`) applies only under the Custom difficulty. `resolveLuck(difficulty, luck)` enforces that, and the controller applies it again at the seam every caller goes through. `luckToHandicap` produces the engine's `config.handicap = { playerId, level } | null`: the human rolls `level` extra dice and drops the lowest `level`, attacking and defending. Spectator, attract, arena and tournament games never get one. Replay v2 whitelists it, and `rejectMap` (New map) must rebuild it or it is lost.
@@ -68,8 +70,8 @@ Two registries hide bots independently, and the sets differ on purpose: `hidden`
 `docs/ml-bot/` is the source of truth; read `README.md` first, then PLAN, DECISIONS, LOG, RESULTS. When editing: append to DECISIONS.md and RESULTS.md; prepend to LOG.md after its header (newest first); record a persona kill-gate outcome as an `_(Outcome YYYY-MM-DD: …)_` note on its §10.8 bullet in PERSONAS.md.
 
 - **Trainers**: `ml/` holds `dicewars_bc` (behavioral cloning) and `dicewars_ppo` (PPO league), with their own `pyproject.toml`, `requirements.txt` and `ml/tests/` (pytest). Train on the GPU box `shodan`; a CPU box is fine for the dev loop.
-- **Pipeline**: `npm run selfplay` (JSONL corpus) → `encode-corpus` → train in `ml/` → `<name>:export`. The PPO loop runs on `ppo:env-server`. `ppo:gate` measures strength, `ppo:curve` scores a run's whole `eval/` stream (`STRENGTH_CURVE.md`), and the `behavior:*` scripts measure how a bot plays differently (`EVAL_HARNESS.md`; the kill gate for persona retrains).
-- **Shipped weights**: `bcPolicyWeights.js`, `ppoPolicyWeights.js` and one `<persona>PolicyWeights.js` per persona, in `src/ai/`, run by the pure-JS forward pass in `bcForward.js`. Each persona imports the weight-free factory in `makePolicyBot.js` and its own model. The evaluation helper in `ai_bc.js` also loads the BC baseline. Separate files, each with an `npm run <name>:export` pinned to its checkpoint. Exports are packed (base64 Float32, decoded by `unpackPolicyWeights.js`), so a packed export must target `src/ai/` or it fails; PPO-league snapshots in a temp dir pass `--no-packed`. Repack a module with `python -m dicewars_bc.export_weights --repack-js <file.js> --out <file.js>`.
+- **Pipeline**: `npm run selfplay` (JSONL corpus) → `encode-corpus` → train in `ml/` → export with `dicewars_bc.export_weights`. The PPO loop runs on `ppo:env-server`. `ppo:gate` measures strength, `ppo:curve` scores a run's whole `eval/` stream (`STRENGTH_CURVE.md`), and the `behavior:*` scripts measure how a bot plays differently (`EVAL_HARNESS.md`; the kill gate for persona retrains).
+- **Shipped weights**: `bcPolicyWeights.js`, `ppoPolicyWeights.js` and one `<persona>PolicyWeights.js` per persona, in `src/ai/`, run by the pure-JS forward pass in `bcForward.js`. `competitiveBots.js` loads `makePolicyBot.js` and the selected model. The ES module worker reuses the same model URLs. Inference sizes the input to the live board, including the sentinel at row 0. Training uses an explicit fixed height. The evaluation helper in `ai_bc.js` also loads the BC baseline. The named export commands overwrite repository files. To compare a trial while keeping the frozen PPO seat, follow §5 of `scripts/shodan/RUNBOOK.md`. Exports are packed (base64 Float32, decoded by `unpackPolicyWeights.js`), so a packed export must target `src/ai/` or it fails; PPO-league snapshots in a temp dir pass `--no-packed`. Repack a module with `python -m dicewars_bc.export_weights --repack-js <file.js> --out <file.js>`.
 - **Long runs on shodan**: follow `scripts/shodan/RUNBOOK.md`. Launch only through a Task-Scheduler-owned `wsl.exe`; `nohup` or `&` over SSH is reaped when the WSL2 VM idles out (logs stop at step 0, no error, `uptime` resets). Afterwards run `schtasks /Delete /TN <name> /F`, or the AtStartup trigger relaunches the finished run on reboot. (`Unregister-ScheduledTask -Confirm:$false` fails over SSH: `$false` arrives as `\False`.)
 - **Mid-run probes**: runs export gate-ready weights every 1M steps to `ml/runs/<run>/eval/`. Gate one locally (about 8 min on a Mac): `npm run ppo:gate -- --weights <f>.weights.js --fixture <f>.fixture.json --name <NonColliding>`.
 
@@ -81,7 +83,7 @@ Two registries hide bots independently, and the sets differ on purpose: `hidden`
 ## Testing
 
 - Vitest runs with `globals: true` in the `node` environment. A test that touches `document`, `window`, `localStorage`, canvas or a Preact render must start with `// @vitest-environment jsdom`, or it fails with `X is not defined`.
-- Shared mocks and fixtures: `tests/mocks/`. Helpers: `tests/helpers/` (e.g. the WCAG contrast helper `contrast.js`; `cssSheets.js`, which parses `src/ui/*.css` for the touch-size, theme-variable and contrast pins; `fixedColorPairs.js`, the fixed-colour rules those pins measure). Benchmarks: `tests/benchmarks/`.
+- Shared mocks and fixtures: `tests/mocks/`. Helpers: `tests/helpers/` (e.g. the WCAG contrast helper `contrast.js`; `cssSheets.js`, which parses `src/ui/*.css` for the touch-size, theme-variable and contrast pins; `fixedColorPairs.js`, the fixed-colour rules those pins measure). Run `npm run test:benchmark` for all built-in bots outside coverage. The suite runs the four PPO socket checks.
 - The controller clears a roll and then writes its next state (the next attack, the end of the turn or game over) with no `await` between, so Preact renders both writes as one update. A test of a hook or component that reacts to `battleResult` must make both store writes inside one `act()`. Settling each attack in its own `act()` renders a state the real game never shows, and missed the announcer dropping every bot attack (#244).
 - Several full-suite runs at once can exhaust RAM. Each run is capped at 50% of cores (`maxWorkers`), and `npm test` / `npm run test:coverage` queue on a machine-wide lock (`scripts/test-lock.sh`). Subagents don't run the full suite; they run `npx vitest run <path>` or the `game-test` skill, and the main agent runs `npm test` once at the end.
 
@@ -91,5 +93,5 @@ Two registries hide bots independently, and the sets differ on purpose: `hidden`
 - **Hosting**: `deploy.yml` publishes `dist/` to GitHub Pages at the root of https://dicewars.cc/, so Vite keeps its default base `/`. The custom domain is set in the repo's Pages settings (an Actions deploy ignores a `CNAME` file); DNS is at Squarespace.
 - **Pre-commit**: husky runs lint-staged (`eslint --fix` + `prettier --write` on staged JS; `prettier --write` on JSON/MD/YAML). It has occasionally left a Markdown file unformatted; if CI's `format:check` flags one, run `npx prettier --write <file>`.
 - **Line width** is Prettier's `printWidth: 100`, with deliberately no ESLint `max-len`. Prettier doesn't reflow comments, so don't hand-wrap them to 100.
-- **Worktrees**: the SessionStart hook `.claude/hooks/link-node-modules.sh` symlinks the main checkout's `node_modules` in. The link is shared: `npm install <pkg>` writes into the main checkout, and a bare `npm install` replaces the link with a real directory. Under `.claude/worktrees/`, eslint reports a file linted by path as ignored (dot-prefixed ancestor); use `npx eslint --no-ignore <file>`.
+- **Worktrees.** The SessionStart hook shares the main checkout's `node_modules` only when both lockfiles match. Before any install in a linked worktree, run `if [ -L node_modules ]; then unlink node_modules; fi` from its root. Even `npm ci` can delete files through the shared link. Run `npm ci` for an independent install.
 - **`gh pr merge --delete-branch`** from a worktree merges, then fails local cleanup (`'master' is already used by worktree`). Confirm with `gh pr view <n> --json state`, then `git push origin --delete <branch>`, `git worktree remove <path>`, `git branch -D <branch>`, `git pull --prune` on master.

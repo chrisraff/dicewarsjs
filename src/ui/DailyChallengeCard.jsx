@@ -38,15 +38,12 @@ function useDailyLeaderboard(date) {
     if (!isLeaderboardEnabled()) return undefined;
     let live = true;
     setPage(null);
-    Promise.resolve()
-      .then(() => fetchDailyLeaderboard(date))
+    fetchDailyLeaderboard(date)
       .then(result => {
         if (live) setPage(result);
       })
       .catch(err => {
-        if (!live) return;
-        setPage(null);
-        if (err?.code !== 'disabled' && !warned.current) {
+        if (live && err?.code !== 'disabled' && !warned.current) {
           warned.current = true;
           console.warn('[Daily Conquest] leaderboard unavailable:', err);
         }
@@ -89,23 +86,19 @@ function DailyStandings({ page }) {
  * @param {(date: string) => void} props.onStart - Play today's board (scored
  *   the first time it is completed, practice after that)
  */
+function readBoard(date = dailyDate()) {
+  return { date, ...readDailyRecord(createDailyChallenge(date).id) };
+}
+
 export function DailyChallengeCard({ onStart }) {
   const [open, setOpen] = useState(false);
-  const [date, setDate] = useState(dailyDate);
-  const [{ record, available, streak }, setRecord] = useState(() =>
-    readDailyRecord(createDailyChallenge(date).id)
-  );
-  const dateRef = useRef(date);
-  dateRef.current = date;
+  const [{ date, record, available, streak }, setBoard] = useState(readBoard);
 
   // A timer tick only checks the date. Focus and storage events can mean
   // another tab completed the same board, so they also refresh the record.
   const currentBoard = (reload = false) => {
     const today = dailyDate();
-    if (reload || today !== dateRef.current) {
-      setDate(today);
-      setRecord(readDailyRecord(createDailyChallenge(today).id));
-    }
+    if (reload || today !== date) setBoard(readBoard(today));
     return today;
   };
 
@@ -123,7 +116,7 @@ export function DailyChallengeCard({ onStart }) {
       window.removeEventListener('focus', refresh);
       window.removeEventListener('storage', onStorage);
     };
-  }, []);
+  }, [date]);
 
   // Midnight can fall between ticks, including while the dialog is open.
   const showDetails = () => {

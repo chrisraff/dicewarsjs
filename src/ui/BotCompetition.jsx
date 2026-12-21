@@ -4,8 +4,28 @@ import { useCompetition } from './hooks/useCompetition.js';
 import { MenuScreen } from './menuChrome.jsx';
 import { SeatBadge, TableIcon } from './tabletopIcons.jsx';
 import { Leaderboard } from './Leaderboard.jsx';
-import { AddBotViaGithub } from './AddBotViaGithub.jsx';
 import './competition.css';
+
+const SETUPS = {
+  arena: {
+    title: 'Arena',
+    subtitle: 'Run a series of games to compare bot ratings and win rates.',
+    action: 'Run arena',
+    counts: [5, 10, 25, 50, 100],
+    defaultCount: 25,
+  },
+  tournament: {
+    title: 'Tournament',
+    subtitle: 'Pick a format and see which bot takes the crown.',
+    action: 'Start tournament',
+    counts: [1, 3, 5, 7],
+    defaultCount: 3,
+    formats: [
+      { id: 'round-robin', name: 'Round robin' },
+      { id: 'single-elimination', name: 'Elimination' },
+    ],
+  },
+};
 
 const GROUPS = [
   { label: 'Self-play bots', bots: COMPETITIVE_ROSTER.filter(bot => bot.persona) },
@@ -119,16 +139,8 @@ function MatchResults({ result, onViewReplay, onReset, colorBlind }) {
   );
 }
 
-export function BotCompetition({
-  title,
-  subtitle,
-  action,
-  formats,
-  counts,
-  defaultCount,
-  onViewReplay,
-  colorBlind,
-}) {
+export default function BotCompetition({ screen, onViewReplay, colorBlind }) {
+  const { title, subtitle, action, formats, counts, defaultCount } = SETUPS[screen];
   const [selected, setSelected] = useState(() => new Set(COMPETITIVE_ROSTER.map(bot => bot.id)));
   const [mode, setMode] = useState(formats?.[0].id ?? 'arena');
   const [games, setGames] = useState(defaultCount);
@@ -229,7 +241,6 @@ export function BotCompetition({
           </section>
         </div>
       )}
-      <AddBotViaGithub />
     </MenuScreen>
   );
 }

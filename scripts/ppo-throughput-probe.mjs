@@ -1,15 +1,7 @@
 /**
- * PPO throughput + action-space probe (ml-bot Phase 3 — [D-19], tracer step 3).
- *
- * Runs many self-play episodes with a stub learner against the real opponent league and
- * reports (1) learner-steps/sec and (2) the per-decision action-count (`numEdges`)
- * distribution. This is the existential, decision-independent measurement [D-19] flagged as
- * UNPROVEN: the PPO loop simulates the learner's opponents IN-PROCESS, so reachability of the
- * env-step budget hinges on this number — not on the wire (~2–10% of a step). The numEdges
- * distribution sizes `MAX_EDGES` (the fixed action-space pad for MaskablePPO).
- *
- * No socket: calls the env core (`runSelfPlayEpisode`) directly with a synchronous stub
- * `chooseAction`, isolating the dominant opponent-simulation cost.
+ * Measure learner decisions per second and size the MaskablePPO action pad
+ * from the observed attack count plus STOP. Runs a stub learner directly in
+ * the Node environment, excluding GPU inference and wire overhead (D-19).
  *
  * Usage:
  *   node scripts/ppo-throughput-probe.mjs            # default matrix: worst-case + realistic
@@ -26,30 +18,29 @@
  */
 
 import os from 'node:os';
-import { Worker } from 'node:worker_threads';
-
-import { resolveBotsByName, expandFieldTokens } from './lib/selfplay-core.mjs';
+import { numArg, parseFlags } from './lib/cli-args.mjs';
+import { resolveBotsByName } from './lib/selfplay-core.mjs';
+import { runProbeShard, mergeShards, projectBudget } from './lib/ppo-probe-core.mjs';
 import {
-  runProbeShard,
-  mergeShards,
-  splitEpisodes,
-  percentilesFromHist,
-  recommendMaxEdges,
-} from './lib/ppo-probe-core.mjs';
+  REALISTIC_FIELD,
+  MAX_EDGES_CAP,
+  fmtInt,
+  fmtM,
+  probeSeats,
+  probeMetrics,
+  runEpisodeShards,
+} from './lib/ppo-probe-runner.mjs';
 import { BC_POLICY } from '../src/ai/bcPolicyWeights.js';
 import { DEFAULT_MAX_TURNS } from '../src/arena/matchRunner.js';
 
 const WORKER_URL = new URL('./lib/ppo-probe-worker.mjs', import.meta.url);
-const MAX_EDGES_CAP = 1500; // covers the ~992 all-pairs max + sb3-contrib #247's ~1400 zone
-const PCTS = [50, 90, 99, 100];
 
-/** Named leagues run by default (no --opponents). Realistic = the budget-relevant number. */
 const NAMED_LEAGUES = [
   { key: 'worst', label: 'worst-case (7×Lookahead)', opponents: '7xLookahead' },
   {
     key: 'realistic',
     label: 'realistic (Lookahead, Strategist, Expectimax, 4×BC)',
-    opponents: 'Lookahead,Strategist,Expectimax,4xBC',
+    opponents: REALISTIC_FIELD,
   },
 ];
 
@@ -65,149 +56,26 @@ const KNOWN_FLAGS = new Set([
   'json',
 ]);
 
-function parseArgs(argv) {
-  const opts = {};
-  for (const arg of argv) {
-    const m = /^--([^=]+)=(.*)$/.exec(arg);
-    const key = m ? m[1] : /^--/.test(arg) ? arg.slice(2) : null;
-    if (key === null)
-      throw new Error(`Malformed argument "${arg}" — expected --key or --key=value.`);
-    if (!KNOWN_FLAGS.has(key)) {
-      throw new Error(`Unknown flag --${key}. Known: ${[...KNOWN_FLAGS].join(', ')}.`);
-    }
-    opts[key] = m ? m[2] : 'true';
-  }
-  return opts;
-}
-
-/** Parse a numeric flag, defaulting when absent and rejecting a non-finite value loudly. */
-function numArg(opts, key, fallback) {
-  if (opts[key] === undefined) return fallback;
-  const v = Number(opts[key]);
-  if (!Number.isFinite(v)) throw new Error(`--${key}=${opts[key]} is not a finite number.`);
-  return v;
-}
-
-const mixSeed = (base, w) => (base ^ ((w + 1) * 0x9e3779b1)) >>> 0;
-
-const emptyShard = () => ({
-  elapsedMs: 0,
-  episodesRun: 0,
-  totalTurns: 0,
-  learnerDecisions: 0,
-  wins: 0,
-  eliminations: 0,
-  hist: new Array(MAX_EDGES_CAP).fill(0),
-  overflow: 0,
-  botMs: {},
-  botCalls: {},
-});
-
-function runWorker(workerData) {
-  return new Promise((resolve, reject) => {
-    const worker = new Worker(WORKER_URL, { workerData });
-    worker.once('message', m => {
-      worker.terminate();
-      resolve(m);
-    });
-    worker.once('error', err => {
-      worker.terminate();
-      reject(err);
-    });
-  });
-}
-
-async function runLeague(opponentsStr, cfg) {
-  const seatNames = expandFieldTokens(
-    opponentsStr
-      .split(',')
-      .map(s => s.trim())
-      .filter(Boolean)
+async function runLeague(opponents, cfg) {
+  const seatNames = probeSeats(opponents, cfg.learnerSeat);
+  // Resolve functions locally only for the main-thread case. Worker messages
+  // carry names, since bot functions cannot be structured-cloned.
+  const field = cfg.workers <= 1 ? { seats: resolveBotsByName(seatNames) } : { seatNames };
+  const { shards, wallMs } = await runEpisodeShards(
+    { ...cfg, ...field },
+    runProbeShard,
+    WORKER_URL
   );
-  const playerCount = seatNames.length + 1;
-  if (cfg.learnerSeat < 0 || cfg.learnerSeat >= playerCount) {
-    throw new Error(
-      `--learner-seat ${cfg.learnerSeat} out of range for an ${playerCount}-player game.`
-    );
-  }
-
-  let merged;
-  let wallMs;
-  if (cfg.workers <= 1) {
-    const seats = resolveBotsByName(seatNames).map(b => ({ name: b.name, fn: b.fn }));
-    const t0 = performance.now();
-    const shard = runProbeShard({
-      seats,
-      learner: cfg.learner,
-      learnerSeat: cfg.learnerSeat,
-      maxAreas: cfg.maxAreas,
-      maxTurns: cfg.maxTurns,
-      seedBase: cfg.seedBase,
-      episodes: cfg.episodes,
-      prngSeed: mixSeed(cfg.seedBase, 0),
-      maxEdgesCap: MAX_EDGES_CAP,
-    });
-    wallMs = performance.now() - t0;
-    merged = mergeShards([shard]);
-  } else {
-    const sizes = splitEpisodes(cfg.episodes, cfg.workers);
-    let offset = 0;
-    const t0 = performance.now();
-    const promises = sizes.map((size, w) => {
-      const seedBase = cfg.seedBase + offset;
-      offset += size;
-      if (size === 0) return Promise.resolve(emptyShard());
-      return runWorker({
-        seatNames,
-        learner: cfg.learner,
-        learnerSeat: cfg.learnerSeat,
-        maxAreas: cfg.maxAreas,
-        maxTurns: cfg.maxTurns,
-        seedBase,
-        episodes: size,
-        prngSeed: mixSeed(cfg.seedBase, w + 1),
-        maxEdgesCap: MAX_EDGES_CAP,
-      });
-    });
-    const shards = await Promise.all(promises);
-    wallMs = performance.now() - t0;
-    merged = mergeShards(shards);
-  }
-
   const wallSec = wallMs / 1000;
-  const edge = percentilesFromHist(merged.hist, PCTS);
-  const botBreakdown = Object.keys(merged.botMs)
-    .map(base => ({
-      base,
-      totalMs: merged.botMs[base],
-      calls: merged.botCalls[base],
-      avgMs: merged.botCalls[base] ? merged.botMs[base] / merged.botCalls[base] : 0,
-    }))
-    .sort((a, b) => b.totalMs - a.totalMs);
-
+  const merged = mergeShards(shards);
   return {
-    label: opponentsStr,
-    playerCount,
+    label: opponents,
+    playerCount: seatNames.length + 1,
     wallSec,
-    stepsPerSec: merged.learnerDecisions / wallSec,
-    gamesPerSec: merged.episodesRun / wallSec,
-    decisionsPerGame: merged.learnerDecisions / merged.episodesRun,
-    turnsPerGame: merged.totalTurns / merged.episodesRun,
-    learnerWinPct: (100 * merged.wins) / merged.episodesRun,
-    learnerElimPct: (100 * merged.eliminations) / merged.episodesRun,
     episodesRun: merged.episodesRun,
-    learnerDecisions: merged.learnerDecisions,
-    edge,
-    overflow: merged.overflow,
-    recMaxEdges: recommendMaxEdges(edge[100]),
-    botBreakdown,
+    ...probeMetrics(merged, wallSec),
   };
 }
-
-// --- reporting ---
-
-const fmtInt = n => Math.round(n).toLocaleString('en-US');
-const fmtM = n => `${(n / 1e6).toFixed(2)}M`;
 
 function reportLeague(name, r, cfg) {
   console.log(`\n── ${name} ──  [${r.label}, ${r.playerCount}-FFA]`);
@@ -221,8 +89,8 @@ function reportLeague(name, r, cfg) {
   );
   const o = r.overflow ? `  ⚠ ${r.overflow} decisions ≥ ${MAX_EDGES_CAP} (p100 is a floor)` : '';
   console.log(
-    `  numEdges:     p50 ${r.edge[50]} · p90 ${r.edge[90]} · p99 ${r.edge[99]} · p100 ${r.edge[100]} · ` +
-      `mean ${r.edge.mean.toFixed(1)}  →  MAX_EDGES ${r.recMaxEdges}${o}`
+    `  numEdges:     p50 ${r.numEdges.p50} · p90 ${r.numEdges.p90} · p99 ${r.numEdges.p99} · p100 ${r.numEdges.p100} · ` +
+      `mean ${r.numEdges.mean.toFixed(1)}  →  MAX_EDGES ${r.recMaxEdges}${o}`
   );
   const top = r.botBreakdown
     .map(b => `${b.base} ${b.avgMs.toFixed(3)}ms`)
@@ -243,11 +111,11 @@ function reportProjection(budget, cfg) {
   console.log(`  env-steps @ this machine's aggregate rate:  ${proj}`);
   console.log(`  shodan estimate:  ~${fmtInt(perCore)} steps/s/core × (shodan cores)`);
 
-  const steps12h = budget.stepsPerSec * 12 * 3600;
+  const { steps12h, verdict: grade } = projectBudget(budget.stepsPerSec);
   let verdict;
-  if (steps12h >= 2e6)
+  if (grade === 'GREEN')
     verdict = `GREEN — a ~12h unit yields ${fmtM(steps12h)} env-steps (≳1–2M); build steps 4–7.`;
-  else if (steps12h >= 5e5)
+  else if (grade === 'YELLOW')
     verdict = `YELLOW — ~12h yields ${fmtM(steps12h)} env-steps (< 1–2M). Mitigate: fewer Lookahead seats / more cheap snapshots, or more cores; re-probe.`;
   else
     verdict = `RED — ~12h yields only ${fmtM(steps12h)} env-steps. In-process opponent cost may be prohibitive; rethink before Python.`;
@@ -255,11 +123,10 @@ function reportProjection(budget, cfg) {
   console.log(
     `  NOTE: local number — re-run on shodan (training CPU + real core count) before locking the budget.`
   );
-  return { steps12h, verdict, perCore };
 }
 
 async function main() {
-  const opts = parseArgs(process.argv.slice(2));
+  const opts = parseFlags(process.argv.slice(2), KNOWN_FLAGS, { allowBare: true });
   const cfg = {
     learner: opts.learner ?? 'random',
     episodes: numArg(opts, 'episodes', 300),
@@ -293,8 +160,7 @@ async function main() {
 
   const budget = results.find(r => r.key === 'realistic') ?? results[results.length - 1];
   if (!opts.json) {
-    const proj = reportProjection(budget, cfg);
-    void proj;
+    reportProjection(budget, cfg);
   } else {
     const perCore = budget.stepsPerSec / Math.max(1, cfg.workers);
     console.log(
@@ -310,13 +176,7 @@ async function main() {
             gamesPerSec: r.gamesPerSec,
             decisionsPerGame: r.decisionsPerGame,
             learnerWinPct: r.learnerWinPct,
-            numEdges: {
-              p50: r.edge[50],
-              p90: r.edge[90],
-              p99: r.edge[99],
-              p100: r.edge[100],
-              mean: r.edge.mean,
-            },
+            numEdges: r.numEdges,
             recMaxEdges: r.recMaxEdges,
             overflow: r.overflow,
             botBreakdown: r.botBreakdown,
@@ -325,7 +185,7 @@ async function main() {
             league: budget.key,
             stepsPerSec: budget.stepsPerSec,
             perCoreStepsPerSec: perCore,
-            steps12h: budget.stepsPerSec * 12 * 3600,
+            steps12h: projectBudget(budget.stepsPerSec).steps12h,
           },
         },
         null,

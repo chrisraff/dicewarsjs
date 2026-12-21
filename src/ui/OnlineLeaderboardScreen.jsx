@@ -3,7 +3,6 @@ import { prepareReplay } from '../controller/sharedReplay.js';
 import { Leaderboard, flagBadgeText } from './Leaderboard.jsx';
 import { MenuScreen } from './menuChrome.jsx';
 import { TableIcon } from './tabletopIcons.jsx';
-import { AddBotViaGithub } from './AddBotViaGithub.jsx';
 
 async function loadJson(path, signal) {
   const response = await fetch(path, { signal });
@@ -171,7 +170,6 @@ export function OnlineLeaderboardScreen({ onViewReplay, colorBlind }) {
           )}
         </div>
       )}
-      <AddBotViaGithub />
     </MenuScreen>
   );
 }

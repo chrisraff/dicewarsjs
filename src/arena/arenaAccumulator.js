@@ -1,36 +1,17 @@
-/**
- * Arena Accumulator
- *
- * Accumulate per-bot match statistics and ELO, then flag unreliable results.
- * The CLI and browser competition worker both use this through runArena.
- *
- * @module arena/arenaAccumulator
- */
-
 import { updateEloRatings, DEFAULT_RATING } from './elo.js';
 import { reportBotErrors } from './botErrorReport.js';
 
-/**
- * @typedef {Object} ArenaAccumulator
- * @property {Object<string, number>} ratings - Live ELO ratings keyed by bot name
- * @property {Object<string, Object>} accum   - Per-bot running totals keyed by bot name
- */
-
-/**
- * Create a fresh accumulator for a set of bots.
- *
- * @param {Array<{name: string}>} bots - Bot configs (only `name` is read)
- * @param {Object<string, number>} [initialRatings] - Starting ELO by bot name;
- *   bots absent from it start at {@link DEFAULT_RATING}.
- * @returns {ArenaAccumulator}
- */
-export function createArenaAccumulator(bots, initialRatings) {
-  const ratings = {};
-  const accum = {};
-  for (const bot of bots) {
-    ratings[bot.name] = initialRatings?.[bot.name] ?? DEFAULT_RATING;
-    accum[bot.name] = {
+// Key by bot name because pairings and seat rotations change player indices.
+export function createArenaAccumulator(bots, initialRatings = {}) {
+  const ratings = Object.create(null);
+  const accum = Object.create(null);
+  for (const { name } of bots) {
+    const initial =
+      initialRatings && Object.hasOwn(initialRatings, name) ? initialRatings[name] : null;
+    ratings[name] = initial ?? DEFAULT_RATING;
+    accum[name] = {
       wins: 0,
+      draws: 0,
       gamesPlayed: 0,
       totalPlacement: 0,
       totalTerritories: 0,
@@ -45,19 +26,12 @@ export function createArenaAccumulator(bots, initialRatings) {
   return { ratings, accum };
 }
 
-/**
- * Fold one completed match's per-bot stats into the accumulator and update ELO
- * from the match placements. Mutates `acc` in place.
- *
- * @param {ArenaAccumulator} acc
- * @param {import('./matchRunner.js').MatchResult} matchResult
- */
-export function accumulateMatch(acc, matchResult) {
-  const { accum, ratings } = acc;
-
-  for (const stat of matchResult.botStats) {
+export function accumulateMatch({ accum, ratings }, { botStats, winner, placements }) {
+  for (const stat of botStats) {
     const a = accum[stat.name];
     a.gamesPlayed++;
+    if (winner === null) a.draws++;
+    else if (winner === stat.playerIndex) a.wins++;
     a.totalPlacement += stat.placement;
     a.totalTerritories += stat.finalTerritories;
     a.totalAttacks += stat.attacksMade;
@@ -66,71 +40,43 @@ export function accumulateMatch(acc, matchResult) {
     a.errors += stat.errors;
     a.invalidMoves += stat.invalidMoves;
     a.maxMovesHit += stat.maxMovesHit;
-    if (matchResult.winner === stat.playerIndex) {
-      a.wins++;
-    }
   }
-
-  const eloPlayers = matchResult.placements.map(playerIdx => {
-    const botStat = matchResult.botStats.find(s => s.playerIndex === playerIdx);
-    return { name: botStat.name, elo: ratings[botStat.name] };
+  const ranked = placements.map(seat => {
+    const { name } = botStats[seat];
+    return { name, elo: ratings[name] };
   });
-  const updatedRatings = updateEloRatings(eloPlayers);
-  for (const r of updatedRatings) {
-    ratings[r.name] = r.elo;
-  }
+  for (const { name, elo } of updateEloRatings(ranked)) ratings[name] = elo;
 }
 
-/**
- * Build the final per-bot stats, run the broken-bot flag pass, and sort by ELO.
- *
- * Turns a silent failure into a loud one: a bot that errors on most of its turns is
- * broken, not losing, and its win%/ELO is meaningless — {@link reportBotErrors} warns
- * about it and the returned `flagged[]` lets callers route that signal onward (durable
- * leaderboards, UI badges) instead of letting it die at `console.warn` (#53, #92).
- *
- * @param {ArenaAccumulator} acc
- * @param {Array<{name: string}>} bots - Bot configs (only `name` is read); defines
- *   both the output rows and their initial (pre-sort) order.
- * @param {Object} [options]
- * @param {string} [options.label='[Arena]'] - Log prefix for the flag warnings
- * @param {(message: string) => void} [options.warn] - Warn sink (injectable for tests)
- * @returns {{ bots: import('./arenaRunner.js').ArenaBotStat[], flagged: import('./botErrorReport.js').FlaggedBot[] }}
- */
-export function finalizeArenaStats(acc, bots, options = {}) {
-  const { accum, ratings } = acc;
-  const { label = '[Arena]', warn } = options;
+export function flaggedBots({ accum }, bots, options) {
+  const totals = bots.map(({ name }) => {
+    const { errors, turns, totalAttacks: attacks, invalidMoves, maxMovesHit } = accum[name];
+    return { name, errors, turns, attacks, invalidMoves, maxMovesHit };
+  });
+  return reportBotErrors(totals, options);
+}
 
-  const botStats = bots.map(bot => {
-    const a = accum[bot.name];
+function average(total, count, digits) {
+  return count ? +(total / count).toFixed(digits) : 0;
+}
+
+export function finalizeArenaStats(acc, bots, { label, warn } = {}) {
+  const rows = bots.map(({ name }) => {
+    const a = acc.accum[name];
     return {
-      name: bot.name,
+      name,
       wins: a.wins,
       gamesPlayed: a.gamesPlayed,
-      avgPlacement: a.gamesPlayed > 0 ? +(a.totalPlacement / a.gamesPlayed).toFixed(2) : 0,
-      avgTerritories: a.gamesPlayed > 0 ? +(a.totalTerritories / a.gamesPlayed).toFixed(1) : 0,
-      avgAttacks: a.gamesPlayed > 0 ? +(a.totalAttacks / a.gamesPlayed).toFixed(1) : 0,
-      attackWinRate: a.totalAttacks > 0 ? +(a.totalAttackWins / a.totalAttacks).toFixed(3) : 0,
-      elo: ratings[bot.name],
+      avgPlacement: average(a.totalPlacement, a.gamesPlayed, 2),
+      avgTerritories: average(a.totalTerritories, a.gamesPlayed, 1),
+      avgAttacks: average(a.totalAttacks, a.gamesPlayed, 1),
+      attackWinRate: average(a.totalAttackWins, a.totalAttacks, 3),
+      elo: acc.ratings[name],
       errors: a.errors,
       invalidMoves: a.invalidMoves,
       maxMovesHit: a.maxMovesHit,
     };
   });
-
-  const flagged = reportBotErrors(
-    bots.map(bot => ({
-      name: bot.name,
-      errors: accum[bot.name].errors,
-      turns: accum[bot.name].turns,
-      attacks: accum[bot.name].totalAttacks,
-      invalidMoves: accum[bot.name].invalidMoves,
-      maxMovesHit: accum[bot.name].maxMovesHit,
-    })),
-    { label, ...(warn ? { warn } : {}) }
-  );
-
-  botStats.sort((a, b) => b.elo - a.elo);
-
-  return { bots: botStats, flagged };
+  rows.sort((a, b) => b.elo - a.elo);
+  return { bots: rows, flagged: flaggedBots(acc, bots, { label, warn }) };
 }

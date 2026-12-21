@@ -31,20 +31,11 @@
     <link rel="apple-touch-icon" href="/apple-touch-icon.png?v=violet" sizes="180x180" />
 
     <style>
-      /*
-       * Default (dark) theme variables for first paint, before main.jsx runs.
-       * applyThemeVars() overrides these on the document root at startup based
-       * on the saved preference. They duplicate THEMES.dark in
-       * src/renderer/themes.js, and that duplication is pinned by
-       * tests/ui/applyThemeVars.test.js ("index.html first-paint :root
-       * defaults") — a value that drifts from THEMES.dark fails CI rather
-       * than shipping a stale paint.
-       */
+      /* Match THEMES.dark before the saved preference loads. */
       :root {
         --ui-overlay-bg: rgba(0, 0, 0, 0.75);
         --ui-panel-bg: #12122a;
         --ui-text: #ffffff;
-        --ui-accent: #e94560;
         --ui-border-strong: #6f6f6f;
         --ui-body-bg: #1a1a2e;
         --ui-table-ocean: #413f79;
@@ -55,7 +46,6 @@
         --ui-table-gold: #ffda55;
         --ui-table-rim: #666088;
         --ui-danger: #e5534b;
-        --ui-danger-soft: rgba(229, 83, 75, 0.1);
         --ui-scrim: rgba(16, 16, 32, 0.68);
         /* Tone for the widgets we don't paint: <select> popups, scrollbars. */
         color-scheme: dark;
@@ -72,23 +62,21 @@
         overflow: hidden;
         background: var(--ui-body-bg);
       }
+      #app,
       #pixi-canvas {
         position: absolute;
         top: 0;
         left: 0;
         width: 100%;
         height: 100%;
+      }
+      #pixi-canvas {
         /* Pixi writes pixel sizes inline. A stale width during rotation or
            startup can widen the mobile viewport before Pixi measures it. */
         max-width: 100%;
         max-height: 100%;
       }
       #app {
-        position: absolute;
-        top: 0;
-        left: 0;
-        width: 100%;
-        height: 100%;
         height: 100dvh;
         max-height: var(--dw-visible-height, 100%);
         pointer-events: none;

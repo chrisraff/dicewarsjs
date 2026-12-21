@@ -1,14 +1,74 @@
-import { CELL_HEIGHT, CELL_WIDTH, HEX_INSET, HEX_VERTEX_X, HEX_VERTEX_Y } from './constants.js';
+import {
+  BASE_WIDTH,
+  BASE_HEIGHT,
+  HUD_BAR_HEIGHT,
+  MAP_TOP_MARGIN,
+  CELL_HEIGHT,
+  CELL_WIDTH,
+  HEX_INSET,
+  HEX_VERTEX_X,
+  HEX_VERTEX_Y,
+} from './constants.js';
 
-/**
- * Keep one contour per land. Drawing, focus, hints and the attack preview all use
- * these points. Round the corners slightly without changing the grid topology.
- */
-export function territoryGeometry(area, border, positions) {
-  const vertices = border.slice(0, -1).map(({ cell, dir }) => ({
-    x: positions.x[cell] + HEX_VERTEX_X[dir],
-    y: positions.y[cell] + HEX_VERTEX_Y[dir],
-  }));
+// Center the full grid on the square backdrop. The odd rows add half a cell.
+export function computeMapLayout({ width, height }) {
+  const mapWidth = width * CELL_WIDTH;
+  const mapHeight = height * CELL_HEIGHT;
+  const available = BASE_HEIGHT - MAP_TOP_MARGIN - HUD_BAR_HEIGHT;
+  const scale = Math.min(1, BASE_WIDTH / (mapWidth + CELL_WIDTH / 2), available / mapHeight);
+  return {
+    scale,
+    x: (BASE_WIDTH - mapWidth * scale) / 2 - (CELL_WIDTH / 4) * scale,
+    y: MAP_TOP_MARGIN + (available - mapHeight * scale) / 2,
+  };
+}
+
+// Walk the perimeter clockwise. A shared edge takes the walk to the
+// neighboring cell, turning back two directions to follow its boundary.
+function borderVertices({ id, cells }, adjacency, owners, { x, y }) {
+  const vertices = [];
+  for (const start of cells) {
+    const first = adjacency[start].findIndex(n => owners[n] !== id);
+    if (first < 0) continue;
+    let cell = start;
+    let dir = first;
+    do {
+      vertices.push({ x: x[cell] + HEX_VERTEX_X[dir], y: y[cell] + HEX_VERTEX_Y[dir] });
+      dir = (dir + 1) % 6;
+      const neighbor = adjacency[cell][dir];
+      if (owners[neighbor] === id) {
+        cell = neighbor;
+        dir = (dir + 4) % 6;
+      }
+    } while ((cell !== start || dir !== first) && vertices.length < 200);
+    break;
+  }
+  return vertices;
+}
+
+/** Build the shared hit map, land contours and piece anchors once per board. */
+export function buildGeometry({ grid, areas }) {
+  const { width, cellCount, adjacency } = grid;
+  const cellToArea = new Int32Array(cellCount);
+  const positions = { x: new Float64Array(cellCount), y: new Float64Array(cellCount) };
+  for (const area of areas) {
+    for (const cell of area.cells) {
+      const row = Math.floor(cell / width);
+      positions.x[cell] = ((cell % width) + (row % 2) / 2) * CELL_WIDTH;
+      positions.y[cell] = row * CELL_HEIGHT;
+      cellToArea[cell] = area.id;
+    }
+  }
+  const geometry = new Array(areas.length);
+  for (const area of areas) {
+    if (!area.size) continue;
+    const vertices = borderVertices(area, adjacency, cellToArea, positions);
+    geometry[area.id] = territoryGeometry(area, vertices, positions);
+  }
+  return { cellToArea, geometry };
+}
+
+function territoryGeometry(area, vertices, positions) {
   const outline = [];
   for (let i = 0; i < vertices.length; i++) {
     const v = vertices[i];

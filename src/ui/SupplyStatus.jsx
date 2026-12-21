@@ -7,8 +7,8 @@ import { diceCount } from './spokenName.js';
  * The roster's visible column headings. Its accessible name starts with them, so a
  * voice-control user can say "click Turn order" (WCAG 2.5.3 Label in Name, #253).
  */
-export const ROSTER_HEADINGS = ['Turn order', 'Land', 'Stock'];
-export const ROSTER_NAME = `${ROSTER_HEADINGS.join(', ')}: all player stats`;
+const ROSTER_HEADINGS = ['Turn order', 'Land', 'Stock'];
+const ROSTER_NAME = `${ROSTER_HEADINGS.join(', ')}: all player stats`;
 
 // Standard games often seat several copies of the same bot.
 export function seatLabel(names, id) {
@@ -52,7 +52,7 @@ function PlayerRow({ player, name, current, target, colorBlind, details = false 
 
 function TurnOrder({ game, names, current, target, colorBlind }) {
   const dialog = useRef(null);
-  const order = game.turnOrder.filter(id => game.players[id]);
+  const order = game.turnOrder;
   const live = order.filter(id => !game.players[id].eliminated);
   function row(id, details) {
     return (
@@ -140,9 +140,9 @@ export function SupplyStatus({
   onToggle,
 }) {
   const own = current === human;
-  const supply =
-    game.players[human] && !game.players[human].eliminated ? game.players[human] : null;
-  const count = (supply ?? game.players[current])?.largestGroup ?? 0;
+  const player = game.players[human];
+  const supply = player && !player.eliminated;
+  const count = (supply ? player : game.players[current]).largestGroup;
   const turn = own ? 'Your turn' : `${seatLabel(names, current)}’s turn`;
   const earner = supply ? 'you earn' : `${seatLabel(names, current)} earns`;
   return (

@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "dicewars-bc"
 version = "0.1.0"
-description = "Behavioral-cloning trainer for the DiceWarsJS ml-bot (Phase 2): clone ai_lookahead from packed self-play tensors → ONNX."
+description = "DiceWarsJS behavioral cloning, PPO self-play and policy export to JavaScript or ONNX."
 readme = "README.md"
 requires-python = ">=3.10"
 # Pinned loosely; install the CUDA build of torch on the GPU box (see README).
@@ -19,20 +19,12 @@ onnx = [
   "onnx>=1.15",
   "onnxruntime>=1.17",
 ]
-# Phase-3 self-play PPO (dicewars_ppo). Installed on the GPU box (shodan/WSL);
-# NOT needed for the BC trainer or its hermetic tests. gymnasium is the env API;
-# stable-baselines3 + sb3-contrib provide PPO + action masking (MaskablePPO);
-# pettingzoo is listed for the multi-agent reference utilities (the env itself is
-# single-agent — opponents run in-process in Node; see dicewars_ppo/__init__.py).
+# The Node server handles all opponents and exposes one Gymnasium learner seat.
 rl = [
   "gymnasium>=0.29",
   "stable-baselines3>=2.3",
   "sb3-contrib>=2.3",
-  "pettingzoo>=1.24",
-  # train.py's TensorBoard sink. SB3's TensorBoardOutputFormat HARD-imports this (it RAISES, not
-  # no-ops, when the TB sink is enabled and tensorboard is absent), so it lives in [rl] (the GPU
-  # box). train.py also degrades to CSV-only + a warning if it's missing (--no-tensorboard opts
-  # out entirely). The lean ml-test CI never installs [rl] / calls _make_logger, so no CI change.
+  # SB3 requires this package when the default TensorBoard sink is enabled.
   "tensorboard>=2.12",
 ]
 dev = [

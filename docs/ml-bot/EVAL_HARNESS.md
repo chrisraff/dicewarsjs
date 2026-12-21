@@ -1,11 +1,9 @@
-# Behavioral-Eval Harness — spec (parked)
+# Behavior evaluation
 
-> **Status:** Parked design spec — drafted 2026-06-28 alongside [PERSONAS.md](./PERSONAS.md) while
-> `ppo-long` trains. This is the measurement half of the persona-roster plan: the win%-vs-Lookahead
-> gate (`ppo:gate`) answers _"is it stronger?"_ — it is **blind to play-style**. This harness answers
-> _"is it DIFFERENT, and how?"_ by profiling any bot across a seed sweep on a set of behavioral axes
-> and doing a **paired comparison against a control**.
->
+Use `behavior:profile` to generate reports and `behavior:separation` to compare them.
+Reuse a name only for the same policy. The commands reject duplicate flags, malformed
+per-run samples and conflicting policy paths. The design notes below record the original experiments.
+
 > **Grounded:** the file:line citations below were verified against the source by a parallel
 > code-map + two adversarial reviews (feasibility skeptic + completeness critic). Line numbers are a
 > point-in-time anchor and **drift as files change** — the **symbol name** in each citation is the
@@ -58,29 +56,9 @@
 
 ## 1. Key finding
 
-The harness needs **one small, backward-compatible `matchRunner` signal** — the §6 `onTurn` actor arg,
-**shipped in this PR** — and beyond that only wires up two **opt-in, zero-cost-when-omitted** callbacks
-that it accumulates itself. (The draft's "no instrumentation required" was an overclaim; corrected here.)
-
-- `onTurn(turnNumber, state, actingPlayerId)` — defined `src/arena/matchRunner.js:213`, fired after
-  every player-turn at `:330`. Source of the territory/dice/board-shape curves; the third arg
-  (`actingPlayerId`, §6) attributes the turn.
-- `onStep(step)` — defined `:219`, fired per attack at `:145-159` and at turn-end (STOP) at `:175-190`.
-  Source of per-turn attack/pass counts.
-
-Both callbacks are genuinely free when unset: the per-step hot path only builds steps when a handler
-exists (`stepHandler` is `undefined` unless `recorder || onStep`, `:266-272`; the attack-path
-`buildStep` is gated `if (onStep)` at `:145` and reuses the already-computed observation), and `onTurn`
-is guarded at `:330`. `runArena` does **not** forward `onTurn` (`src/arena/arenaRunner.js:102-109`), so
-the harness drives `runMatch` directly.
-
-**The §6 engine change (shipped):** `onTurn` now passes `actingPlayerId` — the `currentPlayerId`
-already computed at `matchRunner.js:281`. It is backward-compatible (absent/old 2-arg callers ignore
-the extra arg) and resolves **three** problems at once — the aggression bias (§2a), kill-attribution
-without a second replay pass (§2c), and clean active-turn counting. Both reviews recommended it; it is
-now in the engine (see §6).
-
----
+The harness drives `runMatch` directly. Its [turn callback](#6-turn-callback) supplies the
+post-turn board, acting seat and number of attacks, including a winning turn. Per-action
+observations are built only for an explicit `onStep` consumer.
 
 ## 2. Metrics
 
@@ -95,10 +73,10 @@ _derive-from-replay_ (re-simulate).
 | #   | Axis                  | Definition (per game)                                                     | Source            | Key file:line                                                              |
 | --- | --------------------- | ------------------------------------------------------------------------- | ----------------- | -------------------------------------------------------------------------- |
 | a   | **Aggression**        | attacks per _active turn_ = `attacksMade / activeTurns(pi)`               | harness-capture   | `attacksMade` `matchRunner.js:347`; `activeTurns` from `onTurn` actor (§6) |
-| b   | **Territory curve**   | `state.players[pi].territoryCount` sampled each `onTurn`, indexed by turn | harness-capture   | `onTurn` `:330`; `recalcPlayerStats` `StateManager.js:108-116`             |
+| b   | **Territory curve**   | `state.players[pi].territoryCount` sampled each `onTurn`, indexed by turn | harness-capture   | `onTurn` `:330`; `updatePlayers` in `StateManager.js`                      |
 | c   | **Kills / game**      | opponents whose _last_ territory `pi` captured                            | harness-capture\* | elim flip `StateManager.js:122-128`; actor via `onTurn` (§6)               |
 | d   | **Turns-to-win**      | `turnCount` over games `pi` won (unit = **player-turns**, not rounds)     | yes-from-existing | `winner` `:355`, `turnCount` `:357`                                        |
-| e   | **Placement dist.**   | histogram of 1-based `placement`; + `avgPlacement`, `top1/top3`           | yes-from-existing | `placement` `:346`, `calculatePlacements` `:375-395`                       |
+| e   | **Placement dist.**   | histogram of 1-based `placement`; + `avgPlacement`, `top1/top3`           | yes-from-existing | `placement` `:346`, `runMatch` final standings                             |
 | f   | **Win% vs reference** | FFA win-rate with the reference bot (default `Lookahead`) in the field    | yes-from-existing | `winner` `:355`; CI via `meanCi`; paired via `pairedDelta`                 |
 
 \* `c` becomes a pure `onTurn` computation with the §6 actor arg; without it, it is _derive-from-replay_
@@ -132,7 +110,7 @@ diagnostics:
 | g   | **Avg dice reserve**        | the turtle's signature — sits on a big pile                          | harness-capture   | `diceCount` `StateManager.js:112-117`; `finalDice` `:345`       |
 | h   | **Dice per territory**      | turtle (dense, high) vs expansionist (thin, low)                     | harness-capture   | same as (g) ÷ (b)                                               |
 | i   | **Capture efficiency**      | `attacksWon/attacksMade` — cautious (high) vs reckless (low)         | yes-from-existing | `attacksWon` `:348`                                             |
-| j   | **Zero-attack-turn frac.**  | clearest pass-turn / turtle signal                                   | harness-capture   | `onStep` STOP with 0 attacks since last STOP (`:175-190`)       |
+| j   | **Zero-attack-turn frac.**  | clearest pass-turn / turtle signal                                   | harness-capture   | `onTurn` with zero attacks                                      |
 | k   | **Border exposure**         | turtle clusters to shrink frontier vs aggressor                      | harness-capture   | `isBorder` `botState.js:50`, or recompute from `onTurn` state   |
 | l   | **Largest connected group** | "connectivity economics" the Expansionist reward targets             | yes-from-existing | `connectedTerritories` `botState.js:74` / player `largestGroup` |
 | m   | **Survival time / length**  | Survivor survives long _even when losing_ (all games, not just wins) | harness-capture   | `eliminated` flip in `onTurn` (`StateManager.js:122-128`)       |
@@ -449,10 +427,10 @@ Lives under `scripts/` (offline analysis CLI like `arena-sweep.mjs`), not `src/`
 ### Public API (`behavior-core.mjs`) — as shipped
 
 ```
-// Build the per-game accumulator + the onTurn/onStep handlers to wire into runMatch.
+// Capture one game with onTurn. onStep is available for callers with older turn callbacks.
 makeCapture(playerIndex) -> { capture, onTurn, onStep }
 
-// Per-game extraction. `capture` carries the onTurn/onStep-accumulated arrays for THIS game.
+// Extract a profile from the completed match and its capture.
 profileGameFromCapture(result, playerIndex, capture) -> GameProfile   // throws on a misaligned capture
 //   GameProfile: { won, placement, turnsToWin|null, attacksMade, aggression|null,
 //                  captureEfficiency|null, avgDiceReserve|null, avgTerritory|null,
@@ -566,67 +544,31 @@ node scripts/behavior-preflight.mjs \
 2. `STRIDE = Math.max(1_000_000, games*1000)` (`arena-sweep.mjs:45`); run `r` uses seeds
    `r*STRIDE+1 … +games`, each replayed through all N seat rotations (the `ppo-gate.mjs` seat-fair
    architecture).
-3. `runMatch({ bots, seed, onTurn, onStep })` with a fresh per-game capture from `makeCapture(pi)`:
+3. Build a fresh capture for the profiled seat. The runner supplies the number of attacks
+   on each turn, so a sweep needs neither history copies nor a full observation per action.
+
+   ```js
+   const { capture, onTurn } = makeCapture(pi);
+   const result = runMatch({ bots, seed, onTurn, recordHistory: false });
    ```
-   const { capture, onTurn, onStep } = makeCapture(pi);  // see behavior-core.mjs for the real impl
-   // onTurn(t, s, actor): on the profiled bot's own turns push s.players[pi]'s scalars
-   //   (territoryCount/diceCount/largestGroup) and bump activeTurns; diff the eliminated set and, if
-   //   actor === pi, credit a kill. Copy scalars per turn — don't retain `s` across turns (each turn
-   //   is a fresh cloned state, so retaining N of them just pins memory; the engine never mutates a
-   //   prior turn's state in place).
-   // onStep(step): for the profiled seat, count a zero-attack (pass) turn when a STOP arrives with no
-   //   intervening attack.
-   ```
-4. `profileGameFromCapture(result, pi, capture)`; quarantine per §3.7.
-5. Reduce the block to per-run scalars; push to `perRun[bot][axis]`.
 
----
+4. Extract the game with `profileGameFromCapture(result, pi, capture)` and quarantine failures per §3.7.
+5. Reduce the block to per-run scalars and push to `perRun[bot][axis]`.
 
-## 5. Reused utilities (exact)
+## 5. Reused utilities
 
-| Function                                           | File:line                                                      | Use                                                                                             |
-| -------------------------------------------------- | -------------------------------------------------------------- | ----------------------------------------------------------------------------------------------- |
-| `runMatch` + `onTurn`/`onStep`                     | `matchRunner.js:229-366` (cb `:213/:219`)                      | run each game, stream board + step signals                                                      |
-| `botStats`                                         | `matchRunner.js:341-352`                                       | (a num),(d),(e),(g),(i), quarantine                                                             |
-| `MatchResult` winner/turnCount                     | `matchRunner.js:355/:357`                                      | (d),(f)                                                                                         |
-| `calculatePlacements`                              | `matchRunner.js:375-395`                                       | placement ranks (already applied)                                                               |
-| `recalcPlayerStats`                                | `StateManager.js:108-117`                                      | territoryCount (b), diceCount (g)                                                               |
-| `applyAction`                                      | `StateManager.js:161-173`                                      | replay re-sim (kills fallback)                                                                  |
-| `trajectoryFromReplay` / `replayToState`           | `trajectoryExport.js:246` / `replayFormat.js:198-208`          | kill-attribution fallback (no §6)                                                               |
-| `isStopMove` / `buildStep`                         | `trajectoryExport.js:61` / `:129-140`                          | ATTACK vs STOP in `onStep`                                                                      |
-| `botState` isBorder/connected                      | `botState.js:50` / `:74`                                       | (k) border, (l) largest group                                                                   |
-| `meanCi` / `tCrit` / `mean`                        | `stats.mjs:60-66 / :50 / :53`                                  | mean ± 95% CI — **CI math reused**                                                              |
-| `pairedDelta` / `classifyGate`                     | `ppo-gate-core.mjs:31-41 / :53-57`                             | paired Δ + HIGHER/SAME/LOWER                                                                    |
-| `rotatedField` / `buildGateField`                  | `ppo-gate-core.mjs:127-132 / :103-112`                         | seat fairness, field guardrails                                                                 |
-| arenaRunner accumulators                           | `arenaRunner.js:130-168`                                       | **extract** shared terminal-stat helper                                                         |
-| `BUILT_IN_BOTS`                                    | `builtInBots.js:21`                                            | built-in enumeration (`ai_ppo` `:44`)                                                           |
-| `getArg`/`hasFlag` + `loadExportedPolicy`/`makeBC` | `cli-args.mjs:25/:59`, `load-bc-policy.mjs:163`, `ai_bc.js:67` | arg parsing; weight-file bots loaded + parity-checked exactly like `ppo:gate` (Phase-2a, built) |
-| JSON-stdout / table-stderr                         | `_tune.mjs:130-142`                                            | dual output                                                                                     |
+[runMatch](../../src/arena/matchRunner.js) provides seat statistics, placement and turn boundaries.
+[behavior-sweep.mjs](../../scripts/lib/behavior-sweep.mjs) rotates the field and collects games.
+[behavior-core.mjs](../../scripts/lib/behavior-core.mjs) computes profiles, paired comparisons
+and persona gates. The [gate core](../../scripts/lib/ppo-gate-core.mjs) shares the rotation and
+paired-difference calculations with the strength harness.
 
----
+## 6. Turn callback
 
-## 6. The engine change (backward-compatible) — SHIPPED in this PR
-
-`onTurn`'s firing at `matchRunner.js:330` now passes the acting player:
-
-```
-if (onTurn) onTurn(turnCount, state, currentPlayerId);   // currentPlayerId already computed at :281
-```
-
-Old/absent 2-arg callers ignore the third arg; `runArena` passes no `onTurn`, and the only other
-`runMatch` `onTurn` consumer (`scripts/lib/ppo-env.mjs`) is 2-arg — so nothing else changes. This:
-
-1. **Fixes the aggression bias (§2a)** — active turns counted from `onTurn` firings where
-   `actor === pi`, which include the victory turn.
-2. **Removes the second replay pass for kills (§2c)** — diff the eliminated set across consecutive
-   `onTurn` firings and credit the acting player; O(1) live instead of a full re-simulation at
-   runs×games×N×rotations scale.
-3. Makes both O(1) and live.
-
-Both reviews recommended it; it is now in the engine. (A replay-based kill cross-check remains a
-worthwhile future test.)
-
----
+`onTurn(turnCount, state, actingPlayerId, attacksThisTurn)` runs after each turn, including a
+winning attack with no STOP. A zero count means a pass. Attribute a newly eliminated opponent
+to the actor by comparing the live player list with the previous turn. Store only scalar samples
+and the previous elimination flags. Callers that need full observations can still request `onStep`.
 
 ## 7. Output format
 

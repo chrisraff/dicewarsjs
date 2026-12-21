@@ -1,155 +1,77 @@
-/**
- * PPO obs-frame codec validation (ml-bot Phase 3 — [D-19], tracer step 1).
- *
- * The wire codec's whole job is to fail LOUD on a malformed frame rather than let a
- * mis-sized tensor reach the Python parser, which would silently `reshape` garbage. The
- * round-trip happy path is covered in `ppo-action-parity.test.js`; this suite pins the
- * negative space — the shape/dim guards on serialize and the size/type guards on parse —
- * plus the `numEdges = 0` boundary and the non-Buffer input forms `parseObsFrame` accepts.
- */
+import { ENCODING_VERSION } from '../../src/arena/encodeObservation.js';
+import { buildObsFrame, serializeObsFrame, parseObsFrame } from '../../scripts/lib/obs-frame.mjs';
+import { observation } from './ppo-env-fixture.js';
 
-import {
-  ENCODING_VERSION,
-  NODE_FEATURES,
-  PLAYER_FEATURES,
-  BOARD_FEATURES,
-  EDGE_FEATURES,
-} from '../../src/arena/encodeObservation.js';
-import { serializeObsFrame, parseObsFrame, OBS_FRAME_MAGIC } from '../../scripts/lib/obs-frame.mjs';
+const { botState, encoded, maxAreas } = observation();
+const meta = { terminal: 1, winner: 3, won: 1, truncated: 1, placement: 0.75 };
+const frame = buildObsFrame({ encoded, botState, maxAreas, ...meta });
 
-const NODE_W = NODE_FEATURES.length;
-const PLAYER_W = PLAYER_FEATURES.length;
-const BOARD_W = BOARD_FEATURES.length;
-const EDGE_W = EDGE_FEATURES.length;
-
-const zeros = (h, w) => Array.from({ length: h }, () => new Array(w).fill(0));
-
-/** A structurally-valid frame object the serializer accepts (dims/shapes all agree). */
-function validFrame({ maxAreas = 4, playerCount = 3, numEdges = 2 } = {}) {
-  return {
-    magic: OBS_FRAME_MAGIC,
+it('round-trips a real board byte-for-byte with f32 features and exact integer indices', () => {
+  const bytes = serializeObsFrame(frame);
+  // The server transfers this backing buffer directly to the socket worker.
+  expect(bytes.byteOffset).toBe(0);
+  expect(bytes.buffer.byteLength).toBe(bytes.byteLength);
+  const parsed = parseObsFrame(bytes);
+  expect(parsed).toMatchObject({
+    ...meta,
+    magic: 0x44574f42,
     encodingVersion: ENCODING_VERSION,
     maxAreas,
-    playerCount,
-    numEdges,
-    activePlayerId: 0,
-    turnNumber: 5,
-    terminal: 0,
-    winner: -1,
-    won: 0,
-    truncated: 0,
-    placement: 0,
-    nodes: zeros(maxAreas, NODE_W),
-    players: zeros(playerCount, PLAYER_W),
-    board: new Array(BOARD_W).fill(0),
-    edges: zeros(numEdges, EDGE_W),
-    edgeIndex: zeros(numEdges, 2),
-  };
-}
-
-describe('serializeObsFrame — shape & dim validation', () => {
-  it('round-trips a structurally-valid frame', () => {
-    const parsed = parseObsFrame(serializeObsFrame(validFrame()));
-    expect(parsed.maxAreas).toBe(4);
-    expect(parsed.playerCount).toBe(3);
-    expect(parsed.numEdges).toBe(2);
-    expect(parsed.edges.length).toBe(2);
+    playerCount: botState.players.length,
+    numEdges: encoded.moves.length,
+    activePlayerId: botState.myPlayer,
+    turnNumber: botState.turnNumber,
+    shaped: false,
+    deltaTerritory: 0,
+    elimsByLearner: 0,
   });
-
-  it('rejects maxAreas = 0 (must be a positive integer)', () => {
-    const f = validFrame();
-    f.maxAreas = 0;
-    f.nodes = [];
-    expect(() => serializeObsFrame(f)).toThrow(/maxAreas=0 must be a positive integer/);
-  });
-
-  it('rejects a nodes tensor whose height ≠ maxAreas', () => {
-    const f = validFrame({ maxAreas: 4 });
-    f.nodes = zeros(3, NODE_W); // one row short
-    expect(() => serializeObsFrame(f)).toThrow(/nodes height 3 ≠ 4/);
-  });
-
-  it('rejects an edges tensor of the wrong width (representative first row)', () => {
-    const f = validFrame({ numEdges: 2 });
-    f.edges = [new Array(EDGE_W + 1).fill(0), new Array(EDGE_W + 1).fill(0)];
-    expect(() => serializeObsFrame(f)).toThrow(/edges width/);
-  });
-
-  it('rejects a board vector of the wrong width', () => {
-    const f = validFrame();
-    f.board = new Array(BOARD_W + 2).fill(0);
-    expect(() => serializeObsFrame(f)).toThrow(/board width/);
-  });
-
-  it('allows numEdges = 0 and round-trips an empty action space', () => {
-    const f = validFrame({ numEdges: 0 });
-    f.edges = [];
-    f.edgeIndex = [];
-    const parsed = parseObsFrame(serializeObsFrame(f));
-    expect(parsed.numEdges).toBe(0);
-    expect(parsed.edges).toEqual([]);
-    expect(parsed.edgeIndex).toEqual([]);
-  });
-});
-
-describe('serializeObsFrame / parseObsFrame — shaped (bite G) variant', () => {
-  /** A valid shaped frame: base fields + the dense-reward tail. */
-  function shapedFrame(opts = {}) {
-    return { ...validFrame(opts), shaped: true, deltaTerritory: -2.5, elimsByLearner: 3 };
+  expect(parsed.edgeIndex).toEqual(encoded.edgeIndex);
+  for (const key of ['nodes', 'players', 'edges']) {
+    expect(parsed[key]).toEqual(encoded[key].map(row => row.map(Math.fround)));
   }
-
-  it('round-trips the dense-reward fields when shaped on both sides', () => {
-    const parsed = parseObsFrame(serializeObsFrame(shapedFrame()), { shaped: true });
-    expect(parsed.shaped).toBe(true);
-    expect(parsed.deltaTerritory).toBeCloseTo(-2.5);
-    expect(parsed.elimsByLearner).toBe(3);
-    // The base payload is unchanged by the tail.
-    expect(parsed.numEdges).toBe(2);
-    expect(parsed.placement).toBe(0);
-  });
-
-  it('a shaped frame is exactly 8 bytes larger than its base equivalent', () => {
-    const base = serializeObsFrame(validFrame());
-    const shaped = serializeObsFrame(shapedFrame());
-    expect(shaped.byteLength).toBe(base.byteLength + 8);
-  });
-
-  it('an unshaped frame omits the tail (byte-identical to today) and reads 0 fields', () => {
-    // No `shaped` flag ⇒ today's exact bytes; parsing reports the dense fields as 0.
-    const parsed = parseObsFrame(serializeObsFrame(validFrame()));
-    expect(parsed.shaped).toBe(false);
-    expect(parsed.deltaTerritory).toBe(0);
-    expect(parsed.elimsByLearner).toBe(0);
-  });
-
-  it('rejects a shaped/unshaped parse mismatch via the length guard', () => {
-    const shaped = serializeObsFrame(shapedFrame());
-    expect(() => parseObsFrame(shaped)).toThrow(/bytes ≠ expected/); // shaped bytes, base parse
-    const base = serializeObsFrame(validFrame());
-    expect(() => parseObsFrame(base, { shaped: true })).toThrow(/bytes ≠ expected/);
-  });
+  expect(parsed.board).toEqual(encoded.board.map(Math.fround));
+  expect(serializeObsFrame(parsed).equals(bytes)).toBe(true);
+  expect(parseObsFrame(bytes.buffer)).toEqual(parsed);
+  const offsetView = new Uint8Array(bytes.length + 3);
+  offsetView.set(bytes, 3);
+  expect(parseObsFrame(offsetView.subarray(3))).toEqual(parsed);
 });
 
-describe('parseObsFrame — size & type guards', () => {
-  it('rejects a buffer smaller than the fixed header', () => {
-    expect(() => parseObsFrame(Buffer.alloc(10))).toThrow(/< 48-byte header/);
-  });
+it('inserts only two raw reward signals after the 48-byte base header', () => {
+  const signals = { shaped: true, deltaTerritory: -2.5, elimsByLearner: 3 };
+  const base = serializeObsFrame(frame);
+  const shaped = serializeObsFrame({ ...frame, ...signals });
+  expect(shaped.byteLength).toBe(base.byteLength + 8);
+  expect(shaped.subarray(0, 48).equals(base.subarray(0, 48))).toBe(true);
+  expect(shaped.readFloatLE(48)).toBe(-2.5);
+  expect(shaped.readInt32LE(52)).toBe(3);
+  expect(shaped.subarray(56).equals(base.subarray(48))).toBe(true);
+  expect(parseObsFrame(shaped, { shaped: true })).toMatchObject({ ...meta, ...signals });
+  expect(() => parseObsFrame(shaped)).toThrow(/bytes ≠ expected/);
+  expect(() => parseObsFrame(base, { shaped: true })).toThrow(/bytes ≠ expected/);
+});
 
-  it('rejects a buffer whose length disagrees with its header dims', () => {
-    const buf = serializeObsFrame(validFrame());
-    const tooLong = Buffer.concat([buf, Buffer.from([0])]); // one trailing byte
-    expect(() => parseObsFrame(tooLong)).toThrow(/bytes ≠ expected/);
-  });
+it('permits an empty action space but rejects invalid dimensions or ragged rows', () => {
+  const empty = { numEdges: 0, edges: [], edgeIndex: [] };
+  expect(parseObsFrame(serializeObsFrame({ ...frame, ...empty }))).toMatchObject(empty);
+  for (const [overrides, reason] of [
+    [{ maxAreas: 0 }, /maxAreas=0 must be a positive integer/],
+    [{ numEdges: -1 }, /non-negative integer/],
+    [{ nodes: frame.nodes.slice(1) }, /nodes height/],
+    [{ board: [] }, /board width/],
+    [{ edges: [...frame.edges.slice(0, -1), []] }, /edges width/],
+    [{ edgeIndex: [...frame.edgeIndex.slice(0, -1), [0]] }, /edgeIndex width/],
+  ])
+    expect(() => serializeObsFrame({ ...frame, ...overrides })).toThrow(reason);
+});
 
-  it('rejects a non-Buffer/Uint8Array/ArrayBuffer input', () => {
-    expect(() => parseObsFrame(42)).toThrow(/must be a Buffer, Uint8Array, or ArrayBuffer/);
-  });
-
-  it('accepts a Uint8Array view and a bare ArrayBuffer', () => {
-    const buf = serializeObsFrame(validFrame());
-    const fromU8 = parseObsFrame(new Uint8Array(buf));
-    const fromAb = parseObsFrame(buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength));
-    expect(fromU8.numEdges).toBe(2);
-    expect(fromAb.numEdges).toBe(2);
-  });
+it('rejects invalid inputs, corrupt magic and incomplete or oversized frames', () => {
+  expect(() => parseObsFrame(42)).toThrow(/must be a Buffer, Uint8Array, or ArrayBuffer/);
+  expect(() => parseObsFrame(Buffer.alloc(10))).toThrow(/< 48-byte header/);
+  const bytes = serializeObsFrame(frame);
+  expect(() => parseObsFrame(Buffer.concat([bytes, Buffer.alloc(1)]))).toThrow(/bytes ≠ expected/);
+  bytes.writeInt32LE(-1, 16);
+  expect(() => parseObsFrame(bytes)).toThrow(/invalid tensor dimensions/);
+  bytes.writeInt32LE(0, 0);
+  expect(() => parseObsFrame(bytes)).toThrow(/bad magic/);
 });

@@ -1,119 +1,121 @@
 // @vitest-environment jsdom
-import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { createSoundManager } from '../../src/audio/SoundManager.js';
 
-// Mock Web Audio API
-function createMockAudioContext() {
-  const gainNode = {
-    gain: { value: 1 },
-    connect: vi.fn(),
-  };
-
-  const sourceNode = {
-    buffer: null,
-    connect: vi.fn(),
-    start: vi.fn(),
-    stop: vi.fn(),
-    onended: null,
-  };
-
-  const ctx = {
+let ctx;
+let gain;
+let warn;
+let sounds;
+beforeEach(() => {
+  gain = { gain: {}, connect: vi.fn() };
+  ctx = {
     state: 'running',
-    createGain: vi.fn(() => gainNode),
-    createBufferSource: vi.fn(() => ({ ...sourceNode })),
-    decodeAudioData: vi.fn(async buf => buf),
-    resume: vi.fn(),
-    close: vi.fn(() => Promise.resolve()),
     destination: {},
-    _gainNode: gainNode,
+    createGain: () => gain,
+    createBufferSource: vi.fn(() => ({ connect: vi.fn(), start: vi.fn(), stop: vi.fn() })),
+    decodeAudioData: vi.fn(async data => data),
+    resume: vi.fn(async () => {}),
+    close: vi.fn(async () => {}),
   };
+  vi.stubGlobal(
+    'AudioContext',
+    vi.fn(() => ctx)
+  );
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(async () => ({ ok: true, arrayBuffer: async () => new ArrayBuffer(12) }))
+  );
+  warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+  sounds = createSoundManager();
+});
+afterEach(() => {
+  vi.unstubAllGlobals();
+  vi.restoreAllMocks();
+});
 
-  return ctx;
-}
+it('shares preload with a pending click, then starts cached sounds immediately', async () => {
+  expect(AudioContext).not.toHaveBeenCalled();
+  await Promise.all([sounds.loadAll(), sounds.play('click'), sounds.loadAll()]);
+  const expected = ['click', 'fail', 'myturn', 'over', 'success'].map(
+    id => `${import.meta.env.BASE_URL}sound/${id}.wav`
+  );
+  expect(fetch.mock.calls.flat()).toEqual(expected);
+  expect(ctx.decodeAudioData).toHaveBeenCalledTimes(5);
+  expect(AudioContext).toHaveBeenCalledOnce();
+  expect(gain.gain.value).toBe(0.5);
+  expect(gain.connect).toHaveBeenCalledWith(ctx.destination);
+  sounds.play('click');
+  const [first, second] = ctx.createBufferSource.mock.results.map(r => r.value);
+  expect(second.buffer).toBe(first.buffer);
+  expect(second.connect).toHaveBeenCalledWith(gain);
+  expect(second.start).toHaveBeenCalledWith(0);
+  first.onended();
+  sounds.setEnabled(false);
+  expect(first.stop).not.toHaveBeenCalled();
+  expect(second.stop).toHaveBeenCalledOnce();
+});
 
-describe('SoundManager', () => {
-  let mockCtx;
+it('silences pending loads when muted or destroyed and never fetches unknown ids', async () => {
+  sounds.setEnabled(false);
+  await sounds.play('click');
+  sounds.setEnabled(true);
+  await sounds.play('unknown');
+  expect(AudioContext).not.toHaveBeenCalled();
+  const loading = sounds.play('click');
+  sounds.setEnabled(false);
+  await loading;
+  sounds.setEnabled(true);
+  const next = sounds.play('success');
+  sounds.destroy();
+  await next;
+  expect(ctx.close).toHaveBeenCalledOnce();
+  expect(ctx.createBufferSource).not.toHaveBeenCalled();
+});
 
-  beforeEach(() => {
-    mockCtx = createMockAudioContext();
-    global.AudioContext = vi.fn(() => mockCtx);
-    global.fetch = vi.fn(async () => ({
-      ok: true,
-      arrayBuffer: async () => new ArrayBuffer(100),
-    }));
+it('can recover from unavailable audio hardware and resume a suspended WebKit context', async () => {
+  vi.stubGlobal('AudioContext', undefined);
+  await sounds.loadAll();
+  expect(fetch).not.toHaveBeenCalled();
+  expect(warn).toHaveBeenCalledOnce();
+  vi.stubGlobal(
+    'webkitAudioContext',
+    vi.fn(() => ctx)
+  );
+  ctx.state = 'suspended';
+  await sounds.play('click');
+  expect(ctx.resume).toHaveBeenCalledOnce();
+  expect(ctx.createBufferSource).toHaveBeenCalledOnce();
+});
+
+it('retries failed fetches and decodes without breaking the other sounds', async () => {
+  fetch.mockResolvedValueOnce({ ok: false, status: 404 });
+  ctx.decodeAudioData.mockRejectedValueOnce(new Error('bad waveform'));
+  await sounds.loadAll();
+  expect(warn).toHaveBeenCalledTimes(2);
+  await sounds.loadAll();
+  expect(fetch).toHaveBeenCalledTimes(7);
+  expect(warn).toHaveBeenCalledTimes(2);
+});
+
+it('keeps hardware failures isolated and stops the rest of a muted burst', async () => {
+  ctx.state = 'suspended';
+  ctx.resume.mockRejectedValueOnce(new Error('permission denied'));
+  ctx.createBufferSource.mockImplementationOnce(() => {
+    throw new Error('no source');
   });
-
-  it('creates with default options', () => {
-    const sm = createSoundManager();
-    expect(sm.isEnabled()).toBe(true);
+  await sounds.play('click');
+  expect(warn).toHaveBeenCalledTimes(2);
+  ctx.state = 'running';
+  await Promise.all([sounds.play('click'), sounds.play('click'), sounds.play('myturn')]);
+  const [ended, faulty, active] = ctx.createBufferSource.mock.results.slice(1).map(r => r.value);
+  ended.stop.mockImplementation(() => {
+    throw new DOMException('ended', 'InvalidStateError');
   });
-
-  it('creates with custom options', () => {
-    const sm = createSoundManager({ enabled: false, volume: 0.3 });
-    expect(sm.isEnabled()).toBe(false);
+  faulty.stop.mockImplementation(() => {
+    throw new Error('device unplugged');
   });
-
-  it('setEnabled toggles sound', () => {
-    const sm = createSoundManager();
-    sm.setEnabled(false);
-    expect(sm.isEnabled()).toBe(false);
-    sm.setEnabled(true);
-    expect(sm.isEnabled()).toBe(true);
-  });
-
-  it('load fetches and decodes a sound', async () => {
-    const sm = createSoundManager();
-    // Trigger context creation
-    sm.play('click');
-    const buffer = await sm.load('click');
-    expect(global.fetch).toHaveBeenCalled();
-    expect(buffer).toBeTruthy();
-  });
-
-  it('load returns null for unknown sound ID', async () => {
-    const sm = createSoundManager();
-    sm.play('click'); // ensure context
-    const buffer = await sm.load('nonexistent');
-    expect(buffer).toBeNull();
-  });
-
-  it('play does nothing when disabled', () => {
-    const sm = createSoundManager({ enabled: false });
-    sm.play('click');
-    // AudioContext should not be created
-    expect(global.AudioContext).not.toHaveBeenCalled();
-  });
-
-  it('setVolume clamps to 0-1', () => {
-    const sm = createSoundManager();
-    sm.play('click'); // ensure context
-    sm.setVolume(1.5);
-    expect(mockCtx._gainNode.gain.value).toBe(1);
-    sm.setVolume(-0.5);
-    expect(mockCtx._gainNode.gain.value).toBe(0);
-    sm.setVolume(0.7);
-    expect(mockCtx._gainNode.gain.value).toBe(0.7);
-  });
-
-  it('stopAll stops active sources', () => {
-    const sm = createSoundManager();
-    sm.play('click'); // ensure context
-    sm.stopAll();
-    // No error thrown
-  });
-
-  it('destroy closes the context', () => {
-    const sm = createSoundManager();
-    sm.play('click'); // ensure context
-    sm.destroy();
-    expect(mockCtx.close).toHaveBeenCalled();
-  });
-
-  it('loadAll loads all sounds', async () => {
-    const sm = createSoundManager();
-    sm.play('click'); // ensure context
-    await sm.loadAll();
-    // 8 sounds should be fetched
-    expect(global.fetch).toHaveBeenCalledTimes(8);
-  });
+  ctx.close.mockRejectedValueOnce(new Error('already closed'));
+  sounds.destroy();
+  await Promise.resolve();
+  expect(active.stop).toHaveBeenCalledOnce();
+  expect(warn).toHaveBeenCalledTimes(4);
 });

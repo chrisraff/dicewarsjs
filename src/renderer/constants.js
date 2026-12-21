@@ -1,11 +1,3 @@
-/**
- * Renderer Constants
- *
- * Visual constants for PixiJS rendering — colors, sizes, layout.
- *
- * @module renderer/constants
- */
-
 /** The same seat order is used by the board, setup, replay and turn tracker. */
 export const PLAYER_COLORS = [
   0xb294ff, 0xff826e, 0xffcc55, 0x52d9b6, 0x71c6ff, 0xf892c6, 0xc0dd66, 0xdba27d,
@@ -55,12 +47,6 @@ export const COLORBLIND_PLAYER_COLOR_NAMES = [
   'Black',
 ];
 
-/** Territory border color. */
-export const BORDER_COLOR = 0x181635;
-
-/** Territory border line width (before scaling). */
-export const BORDER_WIDTH = 3;
-
 /** Base canvas dimensions (before responsive scaling). */
 export const BASE_WIDTH = 840;
 export const BASE_HEIGHT = 840;
@@ -75,40 +61,10 @@ export const CELL_HEIGHT = 18;
 /** Minimum top margin for the map (the map centers in the band below it). */
 export const MAP_TOP_MARGIN = 50;
 
-/** Background color for the canvas. */
-export const BG_COLOR = 0x1a1a2e;
-
-/**
- * Small inset for hex vertex positions.
- * In the legacy code this is `3 * scale`, but since we apply scaling via
- * the container transform, we store the unscaled value here.
- */
 export const HEX_INSET = 3;
 
-/**
- * Hex vertex offsets relative to a cell's top-left corner.
- *
- * Indexed by direction (0-5, with index 6 == index 0 for wraparound).
- * These produce the pointy-side-up hex shape used in the original game.
- *
- *   ax[d], ay[d] = pixel offset of vertex at direction d
- *
- * The legacy code defines these as:
- *   ax = [w/2, w, w, w/2, 0, 0, w/2]
- *   ay = [-s, s, h-s, h+s, h-s, s, -s]
- *
- * where w = CELL_WIDTH, h = CELL_HEIGHT, s = HEX_INSET.
- */
-export const HEX_VERTEX_X = [
-  CELL_WIDTH / 2,
-  CELL_WIDTH,
-  CELL_WIDTH,
-  CELL_WIDTH / 2,
-  0,
-  0,
-  CELL_WIDTH / 2, // wrap
-];
-
+// Clockwise vertex offsets from the cell's top-left corner.
+export const HEX_VERTEX_X = [CELL_WIDTH / 2, CELL_WIDTH, CELL_WIDTH, CELL_WIDTH / 2, 0, 0];
 export const HEX_VERTEX_Y = [
   -HEX_INSET,
   HEX_INSET,
@@ -116,5 +72,4 @@ export const HEX_VERTEX_Y = [
   CELL_HEIGHT + HEX_INSET,
   CELL_HEIGHT - HEX_INSET,
   HEX_INSET,
-  -HEX_INSET, // wrap
 ];

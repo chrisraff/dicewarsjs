@@ -1,13 +1,5 @@
-/**
- * Arena Runner
- *
- * Runs multiple matches between bots and aggregates statistics.
- * Supports a progress callback after each game completes.
- *
- * @module arena/arenaRunner
- */
-
-import { runMatch, assertNoHandicap } from './matchRunner.js';
+import { shouldAbort } from './botErrorReport.js';
+import { runMatch, validateField } from './matchRunner.js';
 import { createArenaAccumulator, accumulateMatch, finalizeArenaStats } from './arenaAccumulator.js';
 
 /**
@@ -53,15 +45,9 @@ import { createArenaAccumulator, accumulateMatch, finalizeArenaStats } from './a
  * @param {boolean} [config.retainMatches=true] - Set false to stream results to onGameComplete
  *   without retaining every final board and history in the returned matches array.
  * @param {Object<string, number>} [config.initialRatings] - Starting ELO ratings by bot name
- * @param {boolean} [config.recordHistory] - Forwarded to each match; pass `false` for
- *   training-mode self-play (skips per-move history). Omit for default (history on).
- * @param {boolean} [config.recordTrajectory] - Forwarded to each match; when true, each
- *   MatchResult carries a `trajectory` record. By default runArena retains every MatchResult in
- *   `matches[]`, so this holds all trajectories in memory — fine for small sweeps, but the
- *   at-scale self-play harness (scripts/selfplay.mjs, task 5) calls runMatch directly and
- *   streams trajectories to JSONL rather than going through runArena.
- * @param {(step: import('./trajectoryExport.js').TrajectoryStep) => void} [config.onStep] -
- *   Forwarded per-decision callback (custom streaming sink).
+ * @param {boolean} [config.recordHistory] - Set false to skip growing history copies.
+ * @param {boolean} [config.recordTrajectory] - Keep compact actions and terminal labels.
+ * @param {Function} [config.onStep] - Stream full observations for each decision.
  * @returns {ArenaResult}
  * @throws {Error} If `config.handicap` is set — arena ELO is always unhandicapped.
  */
@@ -70,7 +56,7 @@ export function runArena(config) {
     bots,
     gameCount = 100,
     baseSeed = 1,
-    maxTurns = 500,
+    maxTurns,
     onGameComplete,
     retainMatches = true,
     initialRatings,
@@ -79,13 +65,7 @@ export function runArena(config) {
     onStep,
   } = config;
 
-  assertNoHandicap(config, 'runArena');
-
-  const names = new Set(bots.map(b => b.name));
-  if (names.size !== bots.length) {
-    throw new Error('Bot names must be unique');
-  }
-
+  validateField(config, 'runArena');
   const matches = [];
 
   const acc = createArenaAccumulator(bots, initialRatings);
@@ -109,11 +89,11 @@ export function runArena(config) {
     } catch (err) {
       console.error(`[Arena] Match ${i} failed (seed ${baseSeed + i}):`, err.message);
       failedGames++;
-      if (onGameComplete) onGameComplete(i, null);
+      onGameComplete?.(i, null);
 
       // Abort if failure rate exceeds 50% after at least 5 attempts
       const gamesAttempted = i + 1;
-      if (gamesAttempted >= 5 && failedGames / gamesAttempted > 0.5) {
+      if (shouldAbort(failedGames, gamesAttempted)) {
         console.warn(
           `[Arena] Aborting: ${failedGames}/${gamesAttempted} games failed (>50% failure rate)`
         );
@@ -129,16 +109,10 @@ export function runArena(config) {
 
     accumulateMatch(acc, result);
 
-    if (onGameComplete) onGameComplete(i, result);
+    onGameComplete?.(i, result);
   }
 
-  /*
-   * Build final stats + flag broken bots. finalizeArenaStats warns loudly about any bot
-   * that errored on most of its turns (broken, not losing — its win%/ELO is meaningless)
-   * so every runArena consumer (benchmark-bot, bc-stopbias-sweep, the CLI sweeps) surfaces
-   * it, and returns the `flagged[]` so the daily tournament / UI can route it onward. (#53)
-   */
-  const { bots: botStats, flagged } = finalizeArenaStats(acc, bots, { label: '[Arena]' });
+  const { bots: botStats, flagged } = finalizeArenaStats(acc, bots);
 
   return {
     bots: botStats,

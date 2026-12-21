@@ -6,58 +6,59 @@
  */
 import { h, render } from 'preact';
 import { act } from 'preact/test-utils';
-import { ArenaScreen } from '../../src/ui/ArenaScreen.jsx';
-import { TournamentScreen } from '../../src/ui/TournamentScreen.jsx';
+import BotCompetition from '../../src/ui/BotCompetition.jsx';
+import { uiHost } from './fixtures.js';
+import { standings } from './hubFixtures.js';
 
-let container;
+const container = uiHost();
 let worker;
 const button = text => [...container.querySelectorAll('button')].find(b => b.textContent === text);
 const click = label => act(() => button(label).click());
 const message = data => act(() => worker.onmessage({ data }));
-const standings = {
-  bots: [
-    { name: 'Conqueror', wins: 3, gamesPlayed: 5, elo: 1210 },
-    { name: 'Blitz', wins: 2, gamesPlayed: 5, elo: 1190 },
-  ],
-  flagged: [],
-  totalGames: 5,
-  failedGames: 0,
-  replay: { version: 2, actions: [] },
-};
 
-function mount(Screen) {
+function mount(screen = 'arena') {
   const onViewReplay = vi.fn();
-  act(() => render(h(Screen, { onViewReplay }), container));
+  act(() => render(h(BotCompetition, { screen, onViewReplay }), container));
   return onViewReplay;
 }
 
 beforeEach(() => {
-  container = document.createElement('div');
-  document.body.appendChild(container);
   vi.stubGlobal(
     'Worker',
-    class {
-      postMessage = vi.fn();
-      terminate = vi.fn();
-      constructor() {
-        worker = this;
-      }
-    }
+    vi.fn(() => {
+      worker = { postMessage: vi.fn(), terminate: vi.fn() };
+      return worker;
+    })
   );
 });
 
 afterEach(() => {
-  act(() => render(null, container));
-  container.remove();
   vi.unstubAllGlobals();
 });
 
-describe.each([
-  [ArenaScreen, 'Run arena', 'arena', 25],
-  [TournamentScreen, 'Start tournament', 'round-robin', 3],
-])('%s', (Screen, launch, format, games) => {
-  it('sends the selected roster and shows progress until the worker finishes', () => {
-    const view = mount(Screen);
+it('groups just the playable bots and reflects selection changes', () => {
+  mount();
+  const names = label =>
+    [...container.querySelectorAll(`[role="group"][aria-label="${label}"] button`)].map(
+      b => b.textContent
+    );
+  expect(names('Self-play bots')).toEqual(['Conqueror', 'Blitz', 'Survivor']);
+  expect(names('General bots')).toEqual(['Lookahead', 'Strategist', 'Adaptive', 'Default']);
+  const pressed = () => button('Conqueror').getAttribute('aria-pressed');
+  expect(pressed()).toBe('true');
+  click('Conqueror');
+  expect(pressed()).toBe('false');
+  click('Conqueror');
+  expect(pressed()).toBe('true');
+});
+
+it.each([
+  ['arena', 'Run arena', 'arena', 25],
+  ['tournament', 'Start tournament', 'round-robin', 3],
+])(
+  '%s sends the selected roster and shows progress until the worker finishes',
+  (screen, launch, format, games) => {
+    const view = mount(screen);
     click('Default');
     click(launch);
     expect(worker.postMessage).toHaveBeenCalledWith({
@@ -88,10 +89,13 @@ describe.each([
     click('Change setup');
     expect(document.activeElement).toBe(button(launch));
     expect(button('Default').getAttribute('aria-pressed')).toBe('false');
-  });
+  }
+);
 
+describe('Competition worker', () => {
+  const launch = 'Run arena';
   it('surfaces errors only on the flagged bot and keeps failure counts visible', () => {
-    mount(Screen);
+    mount();
     click(launch);
     message({ result: { ...standings, failedGames: 1, flagged: [{ name: 'Blitz', errors: 30 }] } });
     const [good, broken] = container.querySelectorAll('tbody tr');
@@ -102,7 +106,7 @@ describe.each([
   });
 
   it('does not pull focus back from Settings when the results arrive', () => {
-    mount(Screen);
+    mount();
     click(launch);
     const settings = document.body.appendChild(document.createElement('button'));
     try {
@@ -115,7 +119,7 @@ describe.each([
   });
 
   it('stops mid-game, ignores stale results and terminates on leaving the screen', () => {
-    mount(Screen);
+    mount();
     click(launch);
     const first = worker;
     click('Stop');
@@ -130,7 +134,7 @@ describe.each([
   });
 
   it('prevents a roster smaller than two without locking out other bots', () => {
-    mount(Screen);
+    mount();
     for (const name of ['Conqueror', 'Blitz', 'Survivor', 'Adaptive', 'Default']) click(name);
     click('Strategist');
     expect(button('Strategist').getAttribute('aria-disabled')).toBe('true');
@@ -143,7 +147,7 @@ describe.each([
   });
 
   it('allows another run after a rejected request or a failed worker module', () => {
-    mount(Screen);
+    mount();
     click(launch);
     message({ error: 'Invalid competition seed.' });
     expect(container.querySelector('[role="alert"]').textContent).toContain(
@@ -160,15 +164,10 @@ describe.each([
 });
 
 it('reports a blocked worker instead of leaving the Start control busy', () => {
-  vi.stubGlobal(
-    'Worker',
-    class {
-      constructor() {
-        throw new Error('Workers are unavailable');
-      }
-    }
-  );
-  mount(ArenaScreen);
+  Worker.mockImplementationOnce(() => {
+    throw new Error('Workers are unavailable');
+  });
+  mount();
   click('Run arena');
   expect(container.querySelector('[role="alert"]').textContent).toContain(
     'Workers are unavailable'
@@ -177,7 +176,7 @@ it('reports a blocked worker instead of leaving the Start control busy', () => {
 });
 
 it('shows partial arena results, average turns and early stops without a replay', () => {
-  mount(ArenaScreen);
+  mount();
   click('5');
   click('Run arena');
   expect(container.querySelector('progress').max).toBe(5);
@@ -188,7 +187,7 @@ it('shows partial arena results, average turns and early stops without a replay'
 });
 
 it('reports a full elimination bracket and displays its champion', () => {
-  mount(TournamentScreen);
+  mount('tournament');
   click('Elimination');
   click('7');
   click('Start tournament');
@@ -202,7 +201,7 @@ it('reports a full elimination bracket and displays its champion', () => {
 });
 
 it('does not crown an arbitrary winner when all tournament games fail', () => {
-  mount(TournamentScreen);
+  mount('tournament');
   click('Start tournament');
   message({
     result: { ...standings, champion: 'Blitz', totalGames: 0, failedGames: 3, replay: null },

@@ -1,5 +1,5 @@
 import { FillGradient, Texture } from 'pixi.js';
-import { PLAYER_COLORS, BORDER_WIDTH } from './constants.js';
+import { PLAYER_COLORS } from './constants.js';
 import { countWidth } from './stackLayout.js';
 
 const LIGHT = [0xc9b2ff, 0xffa28b, 0xffdd7d, 0x88e9c9, 0xa2dcff, 0xffabdf, 0xd7f28d, 0xf8c9a6];
@@ -42,7 +42,7 @@ export function createLandPaint() {
       gfx
         .poly(outline)
         .fill({ texture, textureSpace: 'global', alpha: 0.16 })
-        .stroke({ ...ROUND, color: border, width: BORDER_WIDTH });
+        .stroke({ ...ROUND, color: border, width: 3 });
       gfx.poly(outline).stroke({ ...ROUND, width: 1.5, color: 0xffffff, alpha: 0.3, alignment: 1 });
     },
     destroy() {

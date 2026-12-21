@@ -1,76 +1,17 @@
-# Reward-Shaped Personality Roster — design note (parked)
+# Reward-shaped personas
 
-> **Status:** Parked design note — **not yet executable.** Drafted 2026-06-28 while the
-> first true long run (`ppo-long`, 20M, BC-warm-start) is training on shodan. **Nothing here
-> touches that job.** This is the queued payload for the concurrent-run scaffolding Ivan wants
-> to build _after_ `ppo-long` finishes, exports, and gates.
->
-> **Relationship to existing decisions:** [D-19](./DECISIONS.md#d-19) chose **sparse terminal-win
-> reward first**, with _"shaping only if too slow; placement = the ELO trap."_ This note is the
-> deferred shaping work — but reframed: not to make the gate bot stronger, to make a **roster of
-> equally-trained bots with deliberately different play styles**, some of which are _supposed_ to
-> sacrifice win% for character. New decisions this implies are flagged `D-27?` etc. (next free
-> number after D-26) and should be promoted to `DECISIONS.md` if/when accepted.
->
-> **Built since (2026-06-29, "bite D"):** the **wire-free reward knob** now exists. `train.py` gained
-> `--reward-mode {win,placement}` plus `--terminal-speed-bonus B`/`--speed-ref T`, computed by
-> `dicewars_ppo.env.terminal_reward`. This makes **Conqueror** (`win`, the default), **Survivor**
-> (`placement`), and **Blitz** (lower `--gamma`, optionally `--terminal-speed-bonus`) runnable
-> **with no wire change**. The dense **Expansionist**/**Predator** rewards still need the per-frame
-> wire scalar ("bite G"). The eval-harness side ("bite E1") can already gate a persona's exported
-> weights. So the §2 "the reward is one line" framing below is now historical — see that knob.
->
-> **Built since (2026-06-29, "bite F" — the persona launcher):** the shodan launcher
-> `scripts/shodan/ppo-train.sh` now has a **`PERSONA={conqueror,blitz,survivor}`** knob that wires the
-> bite-D reward objective + a default `RUN_NAME` + a warm-start from `runs/ppo-long/ppo.pt` (the BEAT
-> actor, **not** the BC net). All other HPs stay shared (set once for the batch) so the control is
-> matched on every axis but the reward. An unset `PERSONA` is byte-identical to the BEAT-run launcher.
-> Concurrency is collision-free (per-`RUN_NAME` dirs + OS-assigned ephemeral env-server ports), so the
-> three flag-only personas run together for ≈ the cost of one — see the RUNBOOK "persona" section. So
-> §8 steps 1–3 are now **executable**: the only thing left before a batch is the GPU time itself (plus
-> "bite G" for the two dense personas).
->
-> **Built since (2026-06-30, "bite G" — the dense-reward wire):** the two DENSE personas are now
-> runnable. A new **opt-in shaped obs-frame** carries two RAW per-step measurements — `deltaTerritory`
-> (f32) + `elimsByLearner` (i32) — emitted by the env-server only under `--reward-shaping` (the B5/B6
-> opt-in pattern: **byte-identical wire when off**). The trainer applies the persona WEIGHTS Python-side
-> via `--territory-reward-coef` (**Expansionist**) and `--elim-bounty` (**Predator**) in the pure
-> `dicewars_ppo.env.step_reward`, with an optional `--shaping-clip` (§6 "cap per-turn"). Kills are
-> ATTRIBUTED via the `onTurn` hook (eliminations during a turn where the learner is the acting seat),
-> so the game-ending kill is credited; territory delta is NET (the env-server reads the count directly).
-> Crucially this is **NOT an `ENCODING_VERSION` bump** — the observation tensor (the policy net's input)
-> is unchanged, so the `ppo-long` warm-start + BC/PPO weight guards stay valid; only the binary
-> frame-HEADER grows (`HEADER_STRUCT_SHAPED`, [D-28]). The launcher gained `PERSONA={expansionist,predator}`.
-> So §8 step 2 is now **fully done** and all five personas are launchable — the only thing left before a
-> batch is the GPU time.
->
-> **SHIPPED (2026-06-30) — the 3 flag-only personas are in the game.** The pilot batch (Conqueror /
-> Blitz / Survivor, 3M steps each off `ppo-long`) trained, gated, and profiled (see RESULTS.md). All
-> three BEAT Lookahead; Survivor's signature PASSED (Blitz's after recalibrating the aggression MDE
-> 1.0→0.3, which this pilot's data justified). The head-to-head vs `ppo-long` decided the roster:
-> Conqueror's fine-tune came out **−7.6 pp WEAKER** than `ppo-long`, Blitz **TIED**, Survivor **BEAT
-> (+8.4)**. Per **[D-27] (now resolved)**: the player-facing **Conqueror ships the `ppo-long` weights
-> directly** (it _is_ the balanced win-objective net — no downgrade), while **Blitz/Survivor ship their
-> own checkpoints**. The internal `PPO`/`BC` nets are **hidden from players** (kept in `builtInBots.js`
-> for the dev harness). The weaker `ppo-conqueror` checkpoint stays in the repo as a training artifact,
-> not shipped. **Batch 2 (Expansionist + Predator, dense rewards) is still queued.**
->
-> _(Update 2026-07-05: Conqueror no longer aliases `ppo-long` — it ships the encoding-v3 net in its
-> own `conquerorPolicyWeights.js` per [D-31] §5, after the §10.1 bars passed; the hidden `PPO` keeps
-> the frozen v2 `ppo-long` weights as the gate baseline.)_
->
-> **Field-sensitivity audit (2026-06-30, `arena:ml`).** A 19,472-game seat-fair round-robin among the ML
-> nets found the win-rate ranking is **field-dependent**: Survivor's `+8.4` BEAT above is a weak-bot-heavy
-> gate-field effect (it leads on placement everywhere and on win% in mixed fields), but **Blitz** wins the
-> most outright in all-ML play and **Conqueror**(=`ppo-long`) wins the pure heads-up (Conqueror beats
-> Survivor `56–44`). See RESULTS.md → "Persona field-sensitivity audit."
->
-> **v3 slate pre-registered (2026-07-04) — see §10.** The full v3 persona wave (retrains of
-> Blitz/Survivor on the v3 base, a scoped **Predator revival**, Expansionist still parked, plus the
-> Wave-0 eval builds it depends on) is designed and pre-registered in §10 below, conditional on
-> `ppo-v3-scratch` passing its [D-31] §4 bars. Predator's kill-gate finality is scoped **"closed
-> under the current wire"** (Ivan, 2026-07-04) — a fail falsifies the representability hypothesis,
-> not the persona under a fixed credit-assignment wire.
+[Current roster and versions](README.md) · [Recorded outcomes](#108-kill-gates-pre-committed)
+
+The first pilots trained several policies from the same base to test whether
+changing the reward produced a recognizable style. The current roster includes
+Conqueror and Blitz on v3 and Survivor on v2. The strongest policy depends on
+the format. See the [results](RESULTS.md) for matchups and confidence intervals.
+
+Sections 1–9 explain the original design. Section 10 records the v3 criteria and
+outcomes. D-32 kept Survivor on v2. D-33 closed Predator under the current
+reward protocol. Expansionist remains parked. See the [decisions](DECISIONS.md)
+and the [original pilot timeline](https://github.com/bigintersmind/dicewarsjs/blob/5e5a70d8ff0fcb2234454b55b37c9b1025729488/docs/ml-bot/PERSONAS.md)
+for the earlier experiments.
 
 ---
 
@@ -106,40 +47,20 @@ almost always one of:
 
 ---
 
-## 2. Where the reward lives (implementation surface)
+## 2. Where the reward lives
 
-> **Now built (bite D):** the terminal reward is no longer a single hard-coded line — it is
-> `dicewars_ppo.env.terminal_reward(...)`, selected by `--reward-mode {win,placement}` and an
-> optional win-gated `--terminal-speed-bonus B`/`--speed-ref T`. The default (`win`, bonus 0) is
-> byte-identical to the line below. The rest of this section is the original analysis that motivated
-> that knob.
+The [environment](../../ml/dicewars_ppo/env.py) computes the reward. The
+standard frame carries win, placement, truncation and turn number. Select
+`--reward-mode win` or `--reward-mode placement`. A truncated episode pays
+zero terminal reward. `--terminal-speed-bonus` with `--speed-ref` adds a bonus
+only on wins. Blitz also tests a shorter horizon through `--gamma`.
 
-Originally the reward was **one line**:
-
-```python
-# ml/dicewars_ppo/env.py (pre-bite-D)
-reward = float(frame.won)   # +1 if learner won, else 0  (sparse terminal-win, D-19)
-```
-
-The wire protocol (`ml/dicewars_ppo/wire.py`, `src/arena/trajectoryExport.js`) **already carries
-more terminal signal than the reward uses**:
-
-| Signal                                      | On the wire today?         | Cost to use as reward                                                       |
-| ------------------------------------------- | -------------------------- | --------------------------------------------------------------------------- |
-| `won` (1/0)                                 | ✅ (used)                  | —                                                                           |
-| `winner` (seat/-1)                          | ✅                         | free                                                                        |
-| `placement` (1=1st…0=last, range-validated) | ✅                         | **built** — `--reward-mode placement` (Survivor)                            |
-| `truncated` (stalemate cap)                 | ✅ (used)                  | **built** — gates the terminal payout to 0 (bite D; avoids double-counting) |
-| `turn_number` (terminal frame)              | ✅                         | **built** — `--terminal-speed-bonus`/`--speed-ref` (Blitz)                  |
-| Δterritory / turn                           | ✅ (shaped opt-in, bite G) | **built** — `--territory-reward-coef` (Expansionist); env-server NET delta  |
-| elimination event                           | ✅ (shaped opt-in, bite G) | **built** — `--elim-bounty` (Predator); attributed via the `onTurn` hook    |
-
-So **placement-, tempo-, and turn-count-based personas are now runnable with no wire change** —
-the signals were already plumbed and bite D added the trainer flags that consume them
-(`--reward-mode`, `--terminal-speed-bonus`, plus the long-standing `--gamma`). Dense-territory and
-elimination-bounty personas still need the **JS env-server to emit a per-frame scalar** — a
-wire/header addition carrying the same discipline as the encoding contract (bump a version
-constant; JS emitter and Python consumer change in one commit). That is "bite G".
+With `--reward-shaping`, the [Node frame writer](../../scripts/lib/obs-frame.mjs)
+also supplies net territory change and eliminations attributed to the learner's
+turn. Python applies `--territory-reward-coef` or `--elim-bounty` with optional
+`--shaping-clip`. These fields use the extended header (D-28). They stay outside
+the policy inputs. Change the writer and [Python parser](../../ml/dicewars_ppo/wire.py)
+together if the header changes.
 
 ---
 
@@ -330,29 +251,15 @@ fun. The roster makes that filter _possible_; it doesn't automate it.
 
 ---
 
-## 8. Execution plan (post-`ppo-long`)
+## 8. Running a comparison
 
-1. **Land the harness first** (§7) — measure today's Conqueror to set the baseline profile.
-   _(Bite E1 — done: the harness can load a persona's exported weights and gate its signature.)_
-2. **Wire the reward knobs:** ✅ _bite D_ — `--reward-mode {win,placement}` +
-   `--terminal-speed-bonus`/`--speed-ref` (plus the long-standing `--gamma`/`--ent-coef`) make
-   Conqueror/Blitz/Survivor runnable with no wire change. ✅ _bite G_ — the per-frame territory/elim
-   scalar now rides an **opt-in shaped obs-frame** (env-server `--reward-shaping`, off by default →
-   byte-identical wire; the B5/B6 pattern), consumed by `--territory-reward-coef` (Expansionist) /
-   `--elim-bounty` (Predator) / `--shaping-clip` via the pure `step_reward`. It is a frame-HEADER
-   variant, **not** an `ENCODING_VERSION` bump (the observation tensor is unchanged — see [D-28]).
-3. **One persona = one reward config + one run**, all **warm-started from `ppo-long`'s final
-   policy** (shared good initialization; reward shaping then specializes), running **concurrently**
-   on shodan (latency-bound, idle hardware). Re-run Conqueror as the matched control. _(Bite F — done:
-   the `PERSONA` knob in `scripts/shodan/ppo-train.sh` + the RUNBOOK "persona" batch recipe make this a
-   one-line launch per persona; concurrency is collision-free.)_
-4. **Profile + gate each** (behavioral harness + `ppo:gate`), write results to `RESULTS.md`, log
-   the framework decision (`D-27?`) and any wire-contract change (`D-28?`) to `DECISIONS.md`.
-5. **Ship the fun ones as selectable in-game bots** — the `ai_ppo` wiring (PR #74) generalizes:
-   each persona is a weights file + a thin `ai_<persona>.js` alias + an `aiConfig`/`builtInBots`
-   registration. The in-game dropdown gains a characterful roster.
+Use the [persona training recipe](../../scripts/shodan/RUNBOOK.md#8-persona-training)
+for the selected base, settings and separate run directories. Include the matched
+Conqueror control. Keep training conditions fixed apart from the variable under
+test. Measure both [strength](STRENGTH_CURVE.md) and [style](EVAL_HARNESS.md).
+For a policy that clears its criteria, follow the [registration guide](../ai/DEVELOPER_GUIDE.md#registering-a-strategy).
 
-## 9. Open questions for Ivan
+## 9. Original design questions
 
 - **Roster size for the first concurrent batch** — all 5, or start with Conqueror + Blitz +
   Predator (the clearest behavioral contrasts) and add the rest once the harness proves out?
@@ -725,8 +632,8 @@ flagship objective" v4 question closed unfired. [D-32].)_
 - **Envelope:** ~14M steps / ~13–16 h GPU core, ~17M / ~18–20 h with contingencies fired; 2–3
   calendar days end-to-end given Ivan-gated schtasks launches.
 - **Ship plumbing per winner:** packed export into `src/ai/` (never bare `npm run ppo:export`
-  from a run dir), export-parity check, thin `ai_<persona>.js`, `builtInBots.js` entry tagged
-  `persona: true` (stays out of the gate field), picker copy per 10.5.
+  from a run dir), export parity check, `persona: true` in `competitiveRoster.js`
+  (stays out of the gate field), a loader in `competitiveBots.js` and picker copy per 10.5.
 
 ### 10.8 Kill-gates (pre-committed)
 

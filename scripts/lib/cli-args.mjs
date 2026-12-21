@@ -1,80 +1,63 @@
-/**
- * Lightweight CLI helpers — argument parsing + output, with NO heavy imports.
- *
- * Split out of `cli-utils.mjs` so scripts that only need arg parsing / colored
- * output (e.g. `encode-corpus.mjs`) don't transitively pull the bot registry
- * (`builtInBots.js` → `ai_bc.js`). That matters during an encoding-version
- * transition: `ai_bc` fails fast at import if the deployed weights and the live
- * `ENCODING_VERSION` disagree, which would otherwise break the very corpus
- * re-encode that produces the new weights. `cli-utils.mjs` re-exports everything
- * here, so existing importers are unaffected.
- */
-
+// Keep argument parsing independent of the bot registry. Re-encoding a corpus
+// must work even when the deployed weights still use an older encoding.
 import fs from 'node:fs';
 import path from 'node:path';
 
-// --- Argument parsing ---
-
-/**
- * Parse a --flag value pair from args array.
- * @param {string[]} args
- * @param {string} name - Flag name (without --)
- * @param {string|null} defaultValue
- * @returns {string|null}
- */
-export function getArg(args, name, defaultValue = null) {
-  const idx = args.indexOf(`--${name}`);
-  if (idx === -1 || idx + 1 >= args.length) return defaultValue;
-  return args[idx + 1];
-}
-
-/**
- * Get the first positional argument (not a flag or flag value).
- * Skips --flag and the value that follows it.
- * @param {string[]} args
- * @returns {string|null}
- */
-export function getPositionalArg(args) {
-  let skipNext = false;
-  for (const arg of args) {
-    if (skipNext) {
-      skipNext = false;
+// User-facing commands use --key value. Reject typos before a long simulation
+// or a write to a default path. Only --ref on the curve command can repeat.
+export function cliArgs(values, { switches = [], maxPaths = 0, repeat } = {}) {
+  const args = process.argv.slice(2);
+  const flags = { paths: [] };
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i];
+    if (!arg.startsWith('--')) {
+      if (flags.paths.length >= maxPaths) cliError(`Unexpected argument "${arg}".`);
+      flags.paths.push(arg);
       continue;
     }
-    if (arg.startsWith('--')) {
-      skipNext = true;
+    const name = arg.slice(2);
+    if (name !== repeat && Object.hasOwn(flags, name)) cliError(`${arg} passed more than once.`);
+    if (switches.includes(name)) {
+      flags[name] = true;
       continue;
     }
-    return arg;
+    if (!values.includes(name)) cliError(`Unknown flag ${arg}.`);
+    const value = args[++i];
+    if (!value || value.startsWith('--')) cliError(`${arg} requires a value.`);
+    if (name === repeat) (flags[name] ??= []).push(value);
+    else flags[name] = value;
   }
-  return null;
+  return flags;
 }
 
-/**
- * Check if a boolean flag is present.
- * @param {string[]} args
- * @param {string} name - Flag name (without --)
- * @returns {boolean}
- */
-export function hasFlag(args, name) {
-  return args.includes(`--${name}`);
+// PPO uses --key=value. Only the probes also accept bare switches such as --json.
+export function parseFlags(argv, known, { allowBare = false } = {}) {
+  const opts = {};
+  for (const arg of argv) {
+    const pair = /^--([^=]+)=(.*)$/.exec(arg);
+    if (!pair && !(allowBare && arg.startsWith('--'))) {
+      const expected = allowBare ? '--key or --key=value' : '--key=value';
+      throw new Error(`Malformed argument "${arg}" — expected ${expected}.`);
+    }
+    const key = pair ? pair[1] : arg.slice(2);
+    if (!known.has(key)) throw new Error(`Unknown flag --${key}. Known: ${[...known].join(', ')}.`);
+    opts[key] = pair ? pair[2] : 'true';
+  }
+  return opts;
 }
 
-/**
- * Read a bot source file from disk.
- * @param {string} filePath - Absolute or relative path
- * @returns {string} Bot source code
- * @throws {Error} If file not found
- */
+export function numArg(opts, key, fallback) {
+  if (opts[key] === undefined) return fallback;
+  const value = Number(opts[key]);
+  if (!Number.isFinite(value)) throw new Error(`--${key}=${opts[key]} is not a finite number.`);
+  return value;
+}
+
 export function loadBotSource(filePath) {
-  const resolved = path.resolve(process.cwd(), filePath);
-  if (!fs.existsSync(resolved)) {
-    throw new Error(`File not found: ${resolved}`);
-  }
+  const resolved = path.resolve(filePath);
+  if (!fs.existsSync(resolved)) throw new Error(`File not found: ${resolved}`);
   return fs.readFileSync(resolved, 'utf-8');
 }
-
-// --- Output helpers ---
 
 const supportsColor = process.stdout.isTTY === true;
 
@@ -99,14 +82,41 @@ export function warn(msg) {
   console.log(`  ${colors.yellow}[WARN]${colors.reset} ${msg}`);
 }
 
-/**
- * Convert kebab-case to Title Case.
- * @param {string} kebab
- * @returns {string}
- */
 export function toTitleCase(kebab) {
   return kebab
     .split('-')
     .map(w => w.charAt(0).toUpperCase() + w.slice(1))
     .join(' ');
+}
+
+export function integerArg(args, name, fallback, min = 1) {
+  const raw = args[name] ?? fallback;
+  const n = Number(raw);
+  if (/^[+-]?\d+$/.test(raw) && Number.isSafeInteger(n) && n >= min) return n;
+  const range = min === Number.MIN_SAFE_INTEGER ? '' : ` >= ${min}`;
+  const description = min === 1 ? 'a positive integer' : `an integer${range}`;
+  cliError(`Invalid --${name} value. Must be ${description}.`);
+}
+
+export const ROOT = path.resolve(import.meta.dirname, '../..');
+
+export function displayPath(p) {
+  const rel = path.relative(ROOT, p);
+  return rel.startsWith('..') ? p : rel;
+}
+
+export function cliError(msg) {
+  console.error(`${colors.red}${msg}${colors.reset}`);
+  process.exit(1);
+}
+
+export function printTable([header, ...rows], { right = false, indent = '' } = {}) {
+  const widths = header.map((cell, i) => Math.max(cell.length, ...rows.map(row => row[i].length)));
+  const align = right ? 'padStart' : 'padEnd';
+  function print(row) {
+    console.log(indent + row.map((cell, i) => cell[align](widths[i])).join('  '));
+  }
+  print(header);
+  print(widths.map(w => '-'.repeat(w)));
+  rows.forEach(print);
 }

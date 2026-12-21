@@ -10,12 +10,7 @@ import { assertNoHandicap } from './matchRunner.js';
 import { createReplay } from './replayFormat.js';
 import { runRoundRobin, runSingleElimination } from './tournament.js';
 
-const MODES = ['arena', 'round-robin', 'single-elimination'];
-
 /**
- * Validates the whole request before loading any bot, so a rejected request
- * downloads no policy net. Loads only the selected bots, then runs.
- *
  * @param {Object} request
  * @param {'arena'|'round-robin'|'single-elimination'} request.mode
  * @param {string[]} request.botIds - Selected bots in any order
@@ -28,19 +23,15 @@ export async function runCompetition(request, onProgress) {
   const { mode, botIds, games, baseSeed } = request;
   if (!Array.isArray(botIds) || botIds.length < 2) throw new Error('Choose at least two bots.');
   // Keep seeded seats stable when a bot is deselected and then reselected.
-  const seats = COMPETITIVE_ROSTER.filter(bot => botIds.includes(bot.id));
-  if (seats.length !== botIds.length) throw new Error('Choose distinct bots from the roster.');
+  const selected = COMPETITIVE_ROSTER.filter(bot => botIds.includes(bot.id));
+  if (selected.length !== botIds.length) throw new Error('Choose distinct bots from the roster.');
   if (!Number.isSafeInteger(games) || games < 1) throw new Error('Choose a positive game count.');
   if (!Number.isSafeInteger(baseSeed)) throw new Error('Invalid competition seed.');
-  if (!MODES.includes(mode)) throw new Error('Unknown competition format.');
-  let bots;
-  try {
-    bots = await loadCompetitiveBots(seats);
-  } catch (err) {
-    // A deploy can replace a bot's chunk mid-session. Give the player the same
-    // advice as a worker that fails to start; the worker logs the cause.
-    throw new Error('Couldn’t load the bots. Reload the page and try again.', { cause: err });
+
+  if (!['arena', 'round-robin', 'single-elimination'].includes(mode)) {
+    throw new Error('Unknown competition format.');
   }
+  const bots = await loadCompetitiveBots(selected);
 
   let completed = 0;
   let replay = null;
@@ -60,7 +51,15 @@ export async function runCompetition(request, onProgress) {
     onProgress?.(completed);
   }
 
-  const config = { bots, baseSeed, retainMatches: false };
+  // The viewer can reproduce the rolls from compact actions. Skip the
+  // growing battle history and release every previous match immediately.
+  const config = {
+    bots,
+    baseSeed,
+    retainMatches: false,
+    recordHistory: false,
+    recordTrajectory: true,
+  };
   if (mode === 'arena') {
     const {
       bots: rows,

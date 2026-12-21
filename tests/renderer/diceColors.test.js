@@ -22,7 +22,7 @@ describe('Tabletop dice palettes', () => {
       const { label } = stackArt(4, owner, colorBlind, 'angled');
       // The label has its own darker outline, including on the amber and yellow seats.
       expect(contrast(label.fill, label.stroke)).toBeGreaterThanOrEqual(4.5);
-      expect(contrast(label.fill, front)).toBeGreaterThanOrEqual(3);
+      expect(contrast(label.fill, front)).toBeGreaterThanOrEqual(4.5);
       expect(contrast(top, ink)).toBeGreaterThanOrEqual(3);
       expect(relativeLuminance(top)).toBeGreaterThan(relativeLuminance(front));
       expect(relativeLuminance(front)).toBeGreaterThan(relativeLuminance(ink));
@@ -40,7 +40,10 @@ describe('Tabletop dice palettes', () => {
 
 describe('stack artwork', () => {
   const counts = Array.from({ length: MAX_DICE }, (_, i) => i + 1);
-  const columns = BACK_COLUMNS.flatMap((_, index) => counts.map(count => [count, index]));
+  // Only piles above four dice have a rear column.
+  const columns = BACK_COLUMNS.flatMap((_, index) =>
+    (index ? counts.slice(4) : counts).map(count => [count, index])
+  );
   it.each(columns)(
     'shows %i whole dice in columns of at most four with offset %i',
     (count, index) => {

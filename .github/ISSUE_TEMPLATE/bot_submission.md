@@ -6,9 +6,7 @@ labels: bot-submission
 assignees: ''
 ---
 
-> **Preferred method:** Submit your bot via Pull Request to `community-bots/` for automatic validation and inclusion in the daily arena tournament. See [CONTRIBUTING.md](../../CONTRIBUTING.md#submit-a-bot-to-the-online-arena) for step-by-step instructions.
->
-> Use this issue template if you'd like to discuss your bot before submitting a PR.
+> Use this issue to discuss a bot before submitting it. For daily tournament entry, [register your bot and open a pull request](../../community-bots/README.md#submit-your-bot).
 
 ## Bot Name
 

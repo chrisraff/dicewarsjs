@@ -41,7 +41,7 @@ from pathlib import Path
 
 import torch
 
-from .model import EdgePolicyNet, ModelConfig
+from .model import EdgePolicyNet
 
 # The four wire-width fields of ModelConfig, keyed to the first-layer weight each
 # feeds. Kept explicit (not derived from constants) so the mapping documents the
@@ -116,14 +116,9 @@ def _assert_function_preserved(old_ckpt: dict, new_ckpt: dict) -> None:
     (|dlogit| ≈ 7.6e-6 at logit magnitude ~55) — so compare with a scale-aware
     tolerance, not bit-equality. A genuine layout bug shows O(activation) diffs,
     orders of magnitude above this bound. Cheap (one tiny forward pair)."""
-    old_cfg = ModelConfig(**old_ckpt["config"])
-    new_cfg = ModelConfig(**new_ckpt["config"])
-    old_net = EdgePolicyNet(old_cfg)
-    old_net.load_state_dict(old_ckpt["state_dict"])
-    new_net = EdgePolicyNet(new_cfg)
-    new_net.load_state_dict(new_ckpt["state_dict"])
-    old_net.eval()
-    new_net.eval()
+    old_net = EdgePolicyNet.from_checkpoint(old_ckpt)
+    new_net = EdgePolicyNet.from_checkpoint(new_ckpt)
+    old_cfg, new_cfg = old_net.config, new_net.config
 
     g = torch.Generator().manual_seed(0)
     a, p, e = old_cfg.max_areas, old_cfg.player_count, 5

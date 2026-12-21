@@ -157,8 +157,7 @@ it('posts numeric progress followed by one result, or one error for a rejected r
   await self.onmessage({ data: { ...request, games: Infinity } });
   expect(messages).toEqual([{ error: expect.stringMatching(/game count/) }]);
   // Only the message crosses the boundary, so the worker logs the stack itself.
-  expect(logged).toHaveBeenCalledOnce();
-  expect(logged).toHaveBeenCalledWith(
+  expect(logged).toHaveBeenCalledExactlyOnceWith(
     '[Competition] Run failed:',
     expect.objectContaining({ message: expect.stringMatching(/game count/) })
   );
