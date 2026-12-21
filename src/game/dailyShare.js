@@ -9,7 +9,7 @@
  */
 
 /** Where a reader of the shared text goes to play the same board. */
-export const GAME_URL = 'https://ivanlay.com/dicewarsjs/';
+export const GAME_URL = 'https://dicewars.cc/';
 
 /**
  * The board's UTC date with its year ("Sep 7, 2026"). Pinned to en-US rather

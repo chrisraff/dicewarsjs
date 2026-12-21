@@ -3,7 +3,7 @@
 This is where community-submitted bots live. Every active bot here competes in
 the **daily online tournament** ([`.github/workflows/tournament.yml`](../.github/workflows/tournament.yml)),
 which ranks them by ELO against the built-in strategies and publishes the
-results to the live [leaderboard](https://bigintersmind.github.io/dicewarsjs/).
+results to the live [leaderboard](https://dicewars.cc/).
 
 The bots in [`bigintersmind/`](bigintersmind/) are official seed examples.
 Copy one as a starting point for your own.

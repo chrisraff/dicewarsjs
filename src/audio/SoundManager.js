@@ -9,8 +9,8 @@
  */
 
 /*
- * Prefix with Vite's base URL so sounds resolve under the deploy subpath
- * (e.g. /dicewarsjs/sound/...). BASE_URL always ends with a slash.
+ * Prefix with Vite's base URL so sounds still resolve if the game is ever
+ * deployed under a subpath. BASE_URL always ends with a slash.
  */
 const BASE = import.meta.env.BASE_URL;
 const SOUND_PATHS = {

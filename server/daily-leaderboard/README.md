@@ -186,7 +186,7 @@ npx wrangler login
    ```
 
 4. **Adjust `ALLOWED_ORIGINS`** in `wrangler.toml` if the game is served from
-   somewhere other than `https://ivanlay.com`.
+   somewhere other than `https://dicewars.cc`.
 
 5. **Deploy** and note the `*.workers.dev` URL it prints:
 

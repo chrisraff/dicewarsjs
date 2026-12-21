@@ -88,6 +88,7 @@ Two registries hide bots independently, and the sets differ on purpose: `hidden`
 ## Conventions and gotchas
 
 - Imports use relative paths; there are no path aliases. Validate inputs at boundaries and surface errors instead of swallowing them. Commits follow conventional commits (`feat:`, `fix:`, `docs:`, ...). Update the relevant doc, and this file, when workflow or architecture changes.
+- **Hosting**: `deploy.yml` publishes `dist/` to GitHub Pages at the root of https://dicewars.cc/, so Vite keeps its default base `/`. The custom domain is set in the repo's Pages settings (an Actions deploy ignores a `CNAME` file); DNS is at Squarespace.
 - **Pre-commit**: husky runs lint-staged (`eslint --fix` + `prettier --write` on staged JS; `prettier --write` on JSON/MD/YAML). It has occasionally left a Markdown file unformatted; if CI's `format:check` flags one, run `npx prettier --write <file>`.
 - **Line width** is Prettier's `printWidth: 100`, with deliberately no ESLint `max-len`. Prettier doesn't reflow comments, so don't hand-wrap them to 100.
 - **Worktrees**: the SessionStart hook `.claude/hooks/link-node-modules.sh` symlinks the main checkout's `node_modules` in. The link is shared: `npm install <pkg>` writes into the main checkout, and a bare `npm install` replaces the link with a real directory. Under `.claude/worktrees/`, eslint reports a file linted by path as ignored (dot-prefixed ancestor); use `npx eslint --no-ignore <file>`.

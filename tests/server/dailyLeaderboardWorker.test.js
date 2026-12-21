@@ -35,7 +35,7 @@ import {
 const BOARD = '2026-09-16';
 const NOW = new Date('2026-09-16T12:00:00.000Z');
 
-const ORIGIN = 'https://ivanlay.com';
+const ORIGIN = 'https://dicewars.cc';
 const BASE = 'https://daily.example.workers.dev';
 
 let db;
@@ -60,7 +60,7 @@ beforeEach(() => {
   env = {
     DB: db.DB,
     IP_SALT: 'test-salt',
-    ALLOWED_ORIGINS: 'https://ivanlay.com,http://localhost:3000',
+    ALLOWED_ORIGINS: 'https://dicewars.cc,http://localhost:3000',
   };
   vi.useFakeTimers({ toFake: ['Date'] });
   vi.setSystemTime(NOW);

@@ -26,7 +26,7 @@ Your **streak** is the number of consecutive UTC dates with a scored attempt, en
 Dice Wars Daily · Sep 7, 2026
 Won in 9 turns · 36/37 attacks won
 Streak: 3 days
-https://ivanlay.com/dicewarsjs/
+https://dicewars.cc/
 ```
 
 **Share** appears on devices that offer a native share sheet.

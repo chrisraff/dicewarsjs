@@ -1,13 +1,11 @@
 import { defineConfig } from 'vite';
 import preact from '@preact/preset-vite';
 
-export default defineConfig(({ command, isPreview }) => ({
-  /*
-   * GitHub Pages serves this project at https://ivanlay.com/dicewarsjs/, so the
-   * production build and its preview use the same asset base. Dev/test stay at '/'.
-   */
-  base: command === 'build' || isPreview ? '/dicewarsjs/' : '/',
-
+/*
+ * GitHub Pages serves the game at the root of https://dicewars.cc/, so every mode
+ * keeps Vite's default base ('/'). A subpath deploy would need `base` set here.
+ */
+export default defineConfig({
   plugins: [preact({ devToolsEnabled: false })],
 
   server: {
@@ -100,4 +98,4 @@ export default defineConfig(({ command, isPreview }) => ({
       },
     },
   },
-}));
+});

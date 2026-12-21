@@ -56,7 +56,7 @@ export { MAX_REQUESTS_PER_IP, MAX_SUBMISSIONS_PER_IP, SUBMISSION_VERSION };
 
 /** Origins allowed to call the API when `env.ALLOWED_ORIGINS` is unset. */
 export const DEFAULT_ALLOWED_ORIGINS =
-  'https://ivanlay.com,http://localhost:3000,http://localhost:4173';
+  'https://dicewars.cc,http://localhost:3000,http://localhost:4173';
 
 /**
  * Largest submission body accepted, in BYTES — `raw.length` counts UTF-16
@@ -586,7 +586,7 @@ export function corsHeaders(request, env) {
 
 /**
  * The configured origin allow-list, as a list. Trailing slashes are stripped:
- * a browser's `Origin` never has one, so a configured `https://ivanlay.com/`
+ * a browser's `Origin` never has one, so a configured `https://dicewars.cc/`
  * would silently 403 every write with nothing in the logs to explain it.
  */
 function allowedOrigins(env) {

@@ -173,7 +173,7 @@ Submit your bot to the online arena where it competes in daily automated tournam
 > reviews and merges the PR, which is what admits it into the daily tournament and the in-game
 > roster.
 
-Your bot will be included in the daily tournament once merged. Check the live leaderboard on the [game site](https://bigintersmind.github.io/dicewarsjs/).
+Your bot will be included in the daily tournament once merged. Check the live leaderboard on the [game site](https://dicewars.cc/).
 
 Once merged, your bot is also **playable in-game**: on the title screen, choose
 the **Custom** difficulty to open the **Custom game** bot picker, pick it from

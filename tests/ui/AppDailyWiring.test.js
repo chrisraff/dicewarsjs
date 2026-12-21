@@ -34,7 +34,7 @@ vi.mock('../../src/game/dailyLeaderboard.js', async importOriginal => ({
 }));
 
 vi.mock('../../src/game/dailyShare.js', () => ({
-  GAME_URL: 'https://ivanlay.com/dicewarsjs/',
+  GAME_URL: 'https://dicewars.cc/',
   formatDailyShare: vi.fn(() => 'SHARE TEXT'),
 }));
 

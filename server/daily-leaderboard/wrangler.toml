@@ -11,7 +11,7 @@ compatibility_date = "2026-01-01"
 # Comma-separated. Only these origins get an Access-Control-Allow-Origin header;
 # everything else is refused by the browser. Keep the localhost entries for
 # `npm run dev` (3000) and `npm run preview` (4173).
-ALLOWED_ORIGINS = "https://ivanlay.com,http://localhost:3000,http://localhost:4173"
+ALLOWED_ORIGINS = "https://dicewars.cc,http://localhost:3000,http://localhost:4173"
 
 [[d1_databases]]
 binding = "DB"

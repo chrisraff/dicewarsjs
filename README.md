@@ -2,7 +2,7 @@
 
 A browser-based territory conquest game played on a hexagonal grid. Players (human or AI) roll dice to attack adjacent territories. The last player standing wins.
 
-[**Play the game online**](https://bigintersmind.github.io/dicewarsjs/)
+[**Play the game online**](https://dicewars.cc/)
 
 Built on the original [Dice Wars](https://www.gamedesign.jp/games/dicewars/) by GameDesign.jp and [Chris Raff's fork](https://github.com/chrisraff/dicewarsjs) that added support for custom AIs.
 
