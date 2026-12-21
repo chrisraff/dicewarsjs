@@ -10,6 +10,7 @@ import { getReplayLength } from '../arena/replayFormat.js';
 import { sharedReplayLink } from '../controller/sharedReplay.js';
 import { createGame, replayGame } from '../engine/GameRunner.js';
 import { SetupDialog } from './SetupDialog.jsx';
+import { copyText } from './copyText.js';
 import { TableIcon, SeatBadge } from './tabletopIcons.jsx';
 import './mapPreview.css';
 import './replay.css';
@@ -55,34 +56,83 @@ function frameAt(replay, index, frames) {
   return state;
 }
 
+const COPY_FAILED = 'Copy failed';
+
+/*
+ * Without a clipboard (an insecure context, some webviews) or with the write
+ * refused, the link is revealed in a readonly field below the deck, focused and
+ * selected, so it can still be copied by hand. `copyText` is shared with the
+ * Daily Conquest result block, which falls back the same way.
+ */
 function CopyLink({ replay }) {
   const [feedback, setFeedback] = useState('');
+  // `{ link }`, a new object per failure, so every failure selects it again.
+  const [fallback, setFallback] = useState(null);
+  const field = useRef(null);
+  // A link revealed for one replay is not the link for the next.
+  useEffect(() => {
+    setFallback(null);
+  }, [replay]);
+  // After the commit: on the first failure the field does not exist before it.
+  // The field follows the button in tab order, so focusing it moves the
+  // keyboard one step on, to where Ctrl+C works.
+  useEffect(() => {
+    if (!fallback) return;
+    field.current?.focus();
+    field.current?.select();
+  }, [fallback]);
   useEffect(() => {
     if (!feedback) return undefined;
     const timeout = setTimeout(() => setFeedback(''), 2500);
     return () => clearTimeout(timeout);
   }, [feedback]);
 
-  async function copy() {
-    try {
-      const link = sharedReplayLink(replay);
-      if (!link) {
-        setFeedback('Too long to link');
-        return;
-      }
-      await navigator.clipboard.writeText(link);
-      setFeedback('Copied!');
-    } catch (err) {
-      console.error('[ReplayViewer] Share failed:', err);
-      setFeedback('Copy failed');
+  // A live region only speaks when its text changes. Clear first, in a render
+  // of its own, so a second failed press is announced again.
+  const announce = next => {
+    setFeedback('');
+    queueMicrotask(() => setFeedback(next));
+  };
+
+  function copy() {
+    setFeedback('');
+    const link = sharedReplayLink(replay);
+    if (!link) {
+      announce('Too long to link');
+      return;
     }
+    copyText(link, {
+      onCopied: () => setFeedback('Copied!'),
+      onFailed: err => {
+        console.error('[ReplayViewer] Share failed:', err);
+        setFallback({ link });
+        announce(COPY_FAILED);
+      },
+    });
   }
 
   return (
-    <button type="button" className="tt-button tt-small replay-copy" onClick={copy}>
-      {!feedback && <TableIcon name="link" />}
-      <span aria-live="polite">{feedback || 'Copy link'}</span>
-    </button>
+    <>
+      <button type="button" className="tt-button tt-small replay-copy" onClick={copy}>
+        {!feedback && <TableIcon name="link" />}
+        <span aria-live="polite">
+          {feedback || 'Copy link'}
+          {feedback === COPY_FAILED && (
+            <span className="sr-only"> Copy the link from the text box.</span>
+          )}
+        </span>
+      </button>
+      {fallback && (
+        <input
+          ref={field}
+          className="replay-link"
+          type="text"
+          readOnly
+          value={fallback.link}
+          aria-label="Replay link, ready to copy"
+        />
+      )}
+    </>
   );
 }
 

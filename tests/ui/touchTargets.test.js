@@ -93,7 +93,11 @@ describe('Tabletop touch targets', () => {
 
   it('sizes replay speed and sharing controls even in landscape', () => {
     expect(values('replay', '.replay-deck', '--button-size')).toEqual(['44px', '40px']);
-    for (const selector of ['.replay-speed button', '.replay-deck .replay-copy']) {
+    for (const selector of [
+      '.replay-speed button',
+      '.replay-deck .replay-copy',
+      '.replay-deck .replay-link',
+    ]) {
       expect(values('replay', selector, 'min-height')).toEqual(['var(--button-size)']);
     }
   });

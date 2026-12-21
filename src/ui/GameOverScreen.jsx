@@ -15,6 +15,7 @@ import { formatDailyDate } from '../game/dailyChallenge.js';
 import { formatDailyShare } from '../game/dailyShare.js';
 import { isLeaderboardEnabled, normalizeName } from '../game/dailyLeaderboard.js';
 import { SeatBadge, TableIcon } from './tabletopIcons.jsx';
+import { copyText } from './copyText.js';
 import './results.css';
 
 /**
@@ -130,20 +131,8 @@ function DailyShareBlock({ shareText, submission, onSubmitScore, firstControlRef
     // Cleared in the click, said again when the clipboard answers — the same
     // two-render shape `post()` uses, and what makes a repeat press audible.
     setStatus(null);
-    const clipboard = typeof navigator === 'undefined' ? null : navigator.clipboard;
-    if (typeof clipboard?.writeText !== 'function') {
-      revealText();
-      return;
-    }
-    let written;
-    try {
-      written = clipboard.writeText(shareText);
-    } catch {
-      revealText();
-      return;
-    }
-    Promise.resolve(written)
-      .then(() => {
+    copyText(shareText, {
+      onCopied: () => {
         const copied = { text: 'Copied', tone: 'info' };
         setStatus(copied);
         clearTimeout(copiedTimer.current);
@@ -153,8 +142,9 @@ function DailyShareBlock({ shareText, submission, onSubmitScore, firstControlRef
           () => setStatus(current => (current === copied ? null : current)),
           COPIED_MS
         );
-      })
-      .catch(revealText);
+      },
+      onFailed: revealText,
+    });
   };
 
   const share = () => {

@@ -162,6 +162,21 @@
   padding: 0;
   white-space: nowrap;
 }
+/* The clipboard fallback: the link itself, selected, to copy by hand. */
+.replay-deck .replay-link {
+  grid-column: 1/-1;
+  width: 100%;
+  min-width: 0;
+  min-height: var(--button-size);
+  padding: 0 10px;
+  color: var(--ui-text);
+  background: var(--ui-table-base);
+  border: 1px solid var(--control);
+  border-radius: 10px;
+  /* 16px keeps iOS from zooming the page when the field takes focus. */
+  font: 16px var(--copy);
+  text-overflow: ellipsis;
+}
 
 @media (hover: hover) {
   .replay-summary:hover,
