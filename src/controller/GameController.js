@@ -37,6 +37,9 @@ import { leaderboardError, normalizeName, submitDailyResult } from '../game/dail
 /** Prefix marking a per-slot assignment id as a curated community bot. */
 const COMMUNITY_PREFIX = 'community:';
 
+/** The title banner after a match ends because a turn threw (#245). */
+const TURN_FAILURE_MESSAGE = 'An error occurred. Returning to title screen.';
+
 const EMPTY_SELECTION = {
   selectedFrom: null,
   selectedTo: null,
@@ -49,11 +52,12 @@ const EMPTY_SELECTION = {
  *
  * Seven routes reach the title screen: goToTitle (the deliberate quit) and six
  * failure exits — the daily recipe bail, startNewGame's luck bail and start
- * catch, rejectMap's two bounces, and endTurn's engine-error bounce. Each was
- * already clearing the state it happened to know about; this is the daily half
- * of the same rule, kept in one object so an eighth route (or another field)
- * cannot leave a finished daily's identity, its result card, or a dead-end
- * notice sitting behind the title screen.
+ * catch, rejectMap's two bounces, and failTurn's bounce after a turn throws
+ * (#245; it shares goToTitle's reset). Each was already clearing the state it
+ * happened to know about; this is the daily half of the same rule, kept in one
+ * object so an eighth route (or another field) cannot leave a finished daily's
+ * identity, its result card, or a dead-end notice sitting behind the title
+ * screen.
  */
 const ABANDONED_MATCH_STATE = {
   ...EMPTY_SELECTION,
@@ -350,8 +354,8 @@ export function createGameController(store, renderer, soundManager, preferencesM
      * below, in the same breath as the new gameState and screen — and emptied on
      * every route back to the title, where no game is named at all: goToTitle,
      * this function's own two title-bound failure exits, startDailyGame's
-     * daily-recipe bail, rejectMap's two bounces, and endTurn's engine-error
-     * bounce. Never ahead of the game.
+     * daily-recipe bail, rejectMap's two bounces, and failTurn's bounce after a
+     * turn throws. Never ahead of the game.
      *
      * TRY AGAIN now reaches this seam over a finished game. Keep that card's
      * names while its replacement loads, or the winner would briefly become
@@ -730,6 +734,16 @@ export function createGameController(store, renderer, soundManager, preferencesM
    * after awaiting them.
    */
   function goToTitle() {
+    leaveMatch(null);
+  }
+
+  /**
+   * Stop the match and land on the title with `error` as its banner (null for
+   * the deliberate quit). Shared by goToTitle and failTurn, so a bounce after a
+   * failed turn leaves exactly what a quit leaves.
+   * @param {string | null} error
+   */
+  function leaveMatch(error) {
     gameStartId++;
     clearNextTurnTimer();
     replayRenderedState = null;
@@ -742,7 +756,7 @@ export function createGameController(store, renderer, soundManager, preferencesM
      */
     store.setState({
       screen: 'title',
-      error: null,
+      error,
       gameState: null,
       battleResult: null,
       animationPhase: 'idle',
@@ -872,6 +886,9 @@ export function createGameController(store, renderer, soundManager, preferencesM
     aiTurnStartId = startId;
     try {
       await playAITurn(playerId, startId);
+    } catch (err) {
+      // startTurn drops this promise; the turn change the loop ends with is included.
+      failTurn(err, startId, 'AI turn');
     } finally {
       // A previous match can finish a celebration while the next match is
       // already rolling. Only the owner can release the current turn.
@@ -1119,6 +1136,36 @@ export function createGameController(store, renderer, soundManager, preferencesM
     return startId === gameStartId && current.screen === 'playing' && current.gameState === state;
   }
 
+  /**
+   * End a match whose turn threw partway (#245). The roll or turn change is
+   * already in the store by the time the renderer runs, so a throw there
+   * leaves `animationPhase: 'battle'` or `awaitingInput: null` behind with no
+   * way to continue. Bounce to the title with a message instead, the way a quit
+   * does.
+   *
+   * Only the match that started the step may be bounced: a step from an
+   * abandoned game can fail after the player has quit or started another one,
+   * and a step that already reached the game-over card has nothing left stuck.
+   * Those are only logged. Never throws, so callers can hand it a rejection.
+   *
+   * @param {unknown} err
+   * @param {number} startId - `gameStartId` when the failed step began.
+   * @param {string} step - Names the step in the console.
+   */
+  function failTurn(err, startId, step) {
+    if (startId !== gameStartId || store.getState().screen !== 'playing') {
+      console.error(`[GameController] ${step} failed after its game ended:`, err);
+      return;
+    }
+    console.error(`[GameController] ${step} failed, returning to title:`, err);
+    try {
+      leaveMatch(TURN_FAILURE_MESSAGE);
+    } catch (cleanupErr) {
+      // The store is already on the title; only the renderer cleanup threw.
+      console.error('[GameController] Clearing the board after a failed turn failed:', cleanupErr);
+    }
+  }
+
   /** Drop a cancelled or rejected attack, preserving the keyboard cursor. */
   function resetSelection() {
     store.setState({ ...EMPTY_SELECTION, awaitingInput: 'selectFrom' });
@@ -1219,7 +1266,9 @@ export function createGameController(store, renderer, soundManager, preferencesM
       resetSelection();
       return;
     }
-    return executeAttack(from, to);
+    // Callers (Roll dice, the board) drop the promise, so failures end here.
+    const startId = gameStartId;
+    return executeAttack(from, to).catch(err => failTurn(err, startId, 'Attack'));
   }
 
   /**
@@ -1595,7 +1644,7 @@ export function createGameController(store, renderer, soundManager, preferencesM
      * null` above, or not at all.
      *
      * Guarded like the other three unmount seams — startNewGame, startSpectate,
-     * the endTurn error bounce — rather than on a bare `renderer` (#211 item 6):
+     * failTurn's bounce — rather than on a bare `renderer` (#211 item 6):
      * `hexGrid` is null until init() succeeds, and which seams a board that
      * never came up can still reach is not something these four should each be
      * reasoned about separately.
@@ -1739,9 +1788,9 @@ export function createGameController(store, renderer, soundManager, preferencesM
   function endHumanTurn() {
     const storeState = store.getState();
     if (storeState.awaitingInput === null) return;
-    endTurn().catch(err => {
-      console.error('[GameController] End turn failed:', err);
-    });
+    const startId = gameStartId;
+    // Not returned: a caller that wraps this in a synchronous act() must not be handed a promise.
+    endTurn().catch(err => failTurn(err, startId, 'End turn'));
   }
 
   /** Apply END_TURN action and advance to next player. */
@@ -1760,42 +1809,8 @@ export function createGameController(store, renderer, soundManager, preferencesM
     try {
       nextState = applyAction(prevState, { type: ACTION_TYPES.END_TURN });
     } catch (err) {
-      console.error('End turn action failed:', err);
-      /*
-       * Bouncing to the title has to leave the game as thoroughly stopped as a
-       * deliberate quit does (#181): stop the AI loop, drop any pending
-       * next-turn timer, and clear a confirm dialog raised over this game so it
-       * can't be flagged open on the title screen (or in the next game).
-       */
-      gameStartId++;
-      clearNextTurnTimer();
-      store.setState({
-        screen: 'title',
-        gameState: null,
-        candidateAreas: null,
-        quitConfirmOpen: false,
-        rulesOpen: false,
-        error: 'An error occurred. Returning to title screen.',
-        // The lineup goes with the game, as on every other route to the title
-        // (#211 item-3 addendum): no game is named behind a screen that has none.
-        playerNames: [],
-        /*
-         * An unmount seam like goToTitle: the playing screen takes BoardFocus's
-         * territory buttons with it, and a button removed while it holds focus
-         * fires no event that can be relied on — so the mirror is closed here,
-         * paired with the ring below (#211). E reaches this catch from a focused
-         * territory, so it is a seam a keyboard player can actually hit.
-         */
-        focusedAreaId: null,
-        ...ABANDONED_MATCH_STATE,
-      });
-      /*
-       * The full wipe, which is what leaving the playing screen while nulling
-       * the id in the same breath is for: it also takes down the from/to rings
-       * and the hints this path left behind. `hexGrid` is null until init()
-       * succeeds, hence goToTitle's guard shape.
-       */
-      if (renderer && renderer.hexGrid) renderer.hexGrid.clearHighlights();
+      // Stop the match as thoroughly as a quit does (#181), with a message.
+      failTurn(err, startId, 'End turn action');
       return;
     }
 

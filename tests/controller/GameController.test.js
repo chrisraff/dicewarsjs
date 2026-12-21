@@ -3549,6 +3549,287 @@ describe('GameController', () => {
 
   /*
    * -----------------------------------------------------------------------
+   * A turn that throws after the roll (#245)
+   * -----------------------------------------------------------------------
+   */
+
+  describe('turn failure recovery (#245)', () => {
+    const RENDER_ERROR = new Error('torn sprite');
+    let errorSpy;
+    let rejections;
+    const onRejection = err => rejections.push(err);
+
+    /*
+     * The callers (Roll dice, the board, startTurn) all drop the promise, so a
+     * rejection that escapes the controller is only visible to Node. Listening
+     * here also stops Vitest failing the whole run on it before the assertion
+     * below can name the test.
+     */
+    beforeEach(() => {
+      rejections = [];
+      process.on('unhandledRejection', onRejection);
+      errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    });
+
+    afterEach(() => {
+      process.off('unhandledRejection', onRejection);
+      errorSpy.mockRestore();
+    });
+
+    /** Run every timer, then give Node a real tick to report any unhandled rejection. */
+    async function settle() {
+      for (let i = 0; i < 3; i++) {
+        await vi.runAllTimersAsync();
+        await flushPromises();
+      }
+      vi.useRealTimers();
+      await new Promise(resolve => setTimeout(resolve, 0));
+      vi.useFakeTimers();
+    }
+
+    /** The same landing as endTurn's engine-error bounce, plus the battle state. */
+    function expectBouncedToTitle(step) {
+      const state = store.getState();
+      expect(state.screen).toBe('title');
+      expect(state.error).toMatch(/Returning to title/);
+      expect(state.gameState).toBeNull();
+      expect(state.animationPhase).toBe('idle');
+      expect(state.battleResult).toBeNull();
+      expect(state.awaitingInput).toBeNull();
+      expect(state.selectedFrom).toBeNull();
+      expect(state.selectedTo).toBeNull();
+      expect(state.attackPreview).toBeNull();
+      expect(state.supplyGroup).toBeNull();
+      expect(state.candidateAreas).toBeNull();
+      expect(state.focusedAreaId).toBeNull();
+      expect(state.playerNames).toEqual([]);
+      expect(renderer.hexGrid.clearHighlights).toHaveBeenCalled();
+      expect(errorSpy).toHaveBeenCalledWith(
+        expect.stringContaining(`${step} failed, returning to title`),
+        RENDER_ERROR
+      );
+      expect(rejections).toEqual([]);
+    }
+
+    async function startHumanAttack() {
+      await controller.startNewGame({ playerCount: 2, spectator: false });
+      controller.acceptMap();
+      controller.handleTerritoryClick(1); // select from
+      controller.handleTerritoryClick(2); // preview
+    }
+
+    it('bounces to the title when the battle animation rejects during a human attack', async () => {
+      renderer.battle.play.mockRejectedValue(RENDER_ERROR);
+      await startHumanAttack();
+
+      controller.confirmAttack(); // Roll dice drops the promise
+      await settle();
+
+      expectBouncedToTitle('Attack');
+    });
+
+    it('bounces to the title when the battle animation throws on a reselect roll', async () => {
+      // A synchronous throw, through the board's own path (canvasPointer, BoardFocus).
+      renderer.battle.play.mockImplementation(() => {
+        throw RENDER_ERROR;
+      });
+      await startHumanAttack();
+
+      controller.handleTerritoryClick(2); // reselecting the target rolls
+      await settle();
+
+      expectBouncedToTitle('Attack');
+    });
+
+    it('bounces to the title when the board update throws after a human roll', async () => {
+      await startHumanAttack();
+      renderer.update.mockImplementation(() => {
+        throw RENDER_ERROR;
+      });
+
+      controller.confirmAttack();
+      await settle();
+
+      expectBouncedToTitle('Attack');
+      expect(soundManager.play).not.toHaveBeenCalledWith('success');
+    });
+
+    it.each([
+      ['the battle animation rejects', () => renderer.battle.play.mockRejectedValue(RENDER_ERROR)],
+      [
+        'the board update throws',
+        () =>
+          renderer.update.mockImplementation(() => {
+            throw RENDER_ERROR;
+          }),
+      ],
+    ])('bounces to the title when %s during an AI attack', async (_label, breakRenderer) => {
+      const { runAI } = await import('../../src/engine/AIAdapter.js');
+      override(runAI, () => ({ from: 1, to: 2 }));
+      breakRenderer();
+
+      // Spectator: every seat is an AI, so player 0's turn runs the loop.
+      await controller.startNewGame({ playerCount: 2, spectator: true });
+      controller.acceptMap();
+      await settle();
+
+      expectBouncedToTitle('AI turn');
+    });
+
+    it('bounces to the title when the board update throws at the end of a human turn', async () => {
+      await controller.startNewGame({ playerCount: 2, spectator: false });
+      controller.acceptMap();
+      renderer.update.mockImplementation(() => {
+        throw RENDER_ERROR;
+      });
+
+      controller.endHumanTurn();
+      await settle();
+
+      expectBouncedToTitle('End turn');
+    });
+
+    it('bounces to the title when the board update throws at the end of an AI turn', async () => {
+      // runAI's default ends the turn at once, so the loop goes straight to endTurn.
+      renderer.update.mockImplementation(() => {
+        throw RENDER_ERROR;
+      });
+
+      await controller.startNewGame({ playerCount: 2, spectator: true });
+      controller.acceptMap();
+      await settle();
+
+      expectBouncedToTitle('AI turn');
+    });
+
+    describe('with reinforcements to show', () => {
+      beforeEach(async () => {
+        const { applyAction } = await import('../../src/engine/index.js');
+        const baseApplyAction = applyAction.getMockImplementation();
+        override(applyAction, (state, action) => {
+          const next = baseApplyAction(state, action);
+          if (action.type !== 'END_TURN') return next;
+          return { ...next, areas: next.areas.map((a, i) => (i === 1 ? { ...a, dice: 5 } : a)) };
+        });
+        store.setState({ preferences: { reducedMotion: 'off', animationSpeed: 1 } });
+      });
+
+      it('bounces to the title when the board update before the flash throws', async () => {
+        await controller.startNewGame({ playerCount: 2, spectator: false });
+        controller.acceptMap();
+        renderer.update.mockImplementation(() => {
+          throw RENDER_ERROR;
+        });
+
+        controller.endHumanTurn();
+        await settle();
+
+        expectBouncedToTitle('End turn');
+        expect(renderer.animateReinforcements).not.toHaveBeenCalled();
+      });
+
+      /*
+       * The flash itself is decoration on a board that is already up to date, so
+       * its own catch keeps the game going: only the steps that leave the board
+       * or the store half-done bounce.
+       */
+      it('plays on when only the reinforcement flash fails', async () => {
+        renderer.animateReinforcements.mockRejectedValue(RENDER_ERROR);
+        await controller.startNewGame({ playerCount: 2, spectator: false });
+        controller.acceptMap();
+
+        controller.endHumanTurn();
+        await settle();
+
+        expect(renderer.animateReinforcements).toHaveBeenCalled();
+        expect(store.getState().screen).toBe('playing');
+        expect(store.getState().error).toBeNull();
+        expect(errorSpy).toHaveBeenCalledWith(
+          expect.stringContaining('Reinforcement animation failed'),
+          RENDER_ERROR
+        );
+        expect(rejections).toEqual([]);
+      });
+    });
+
+    /**
+     * Hold the next battle animation open, with a cancel that does NOT settle it,
+     * so the abandoned game's failure arrives after the new game is running.
+     *
+     * @returns {(err: Error) => void} Fail the held animation.
+     */
+    function holdFailingBattle() {
+      let failBattle = () => {};
+      renderer.battle.play.mockImplementationOnce(
+        () =>
+          new Promise((_resolve, reject) => {
+            failBattle = reject;
+          })
+      );
+      return err => failBattle(err);
+    }
+
+    it('leaves a new game alone when an abandoned human attack fails', async () => {
+      const failBattle = holdFailingBattle();
+      await startHumanAttack();
+      controller.confirmAttack();
+      await flushPromises();
+
+      controller.goToTitle();
+      await controller.startNewGame({ playerCount: 2, spectator: false });
+      controller.acceptMap();
+      controller.handleTerritoryClick(1); // the new game's own selection
+
+      failBattle(RENDER_ERROR);
+      await settle();
+
+      const state = store.getState();
+      expect(state.screen).toBe('playing');
+      expect(state.error).toBeNull();
+      expect(state.gameState).toBeTruthy();
+      expect(state.awaitingInput).toBe('selectTo');
+      expect(state.selectedFrom).toBe(1);
+      expect(errorSpy).toHaveBeenCalledWith(
+        expect.stringContaining('Attack failed after its game ended'),
+        RENDER_ERROR
+      );
+      expect(rejections).toEqual([]);
+    });
+
+    it('leaves a new game alone when an abandoned AI turn fails', async () => {
+      const { runAI } = await import('../../src/engine/AIAdapter.js');
+      let aiAttacks = true;
+      override(runAI, () => (aiAttacks ? { from: 1, to: 2 } : null));
+      const failBattle = holdFailingBattle();
+
+      await controller.startNewGame({ playerCount: 2, spectator: true });
+      controller.acceptMap();
+      await flushPromises();
+      expect(renderer.battle.play).toHaveBeenCalled();
+
+      controller.goToTitle();
+      aiAttacks = false;
+      await controller.startNewGame({ playerCount: 2, spectator: false });
+      controller.acceptMap();
+
+      failBattle(RENDER_ERROR);
+      await settle();
+
+      const state = store.getState();
+      expect(state.screen).toBe('playing');
+      expect(state.error).toBeNull();
+      expect(state.gameState).toBeTruthy();
+      expect(state.awaitingInput).toBe('selectFrom');
+      expect(errorSpy).toHaveBeenCalledWith(
+        expect.stringContaining('AI turn failed after its game ended'),
+        RENDER_ERROR
+      );
+      expect(rejections).toEqual([]);
+    });
+  });
+
+  /*
+   * -----------------------------------------------------------------------
    * Renderer guard (C2 fix)
    * -----------------------------------------------------------------------
    */
