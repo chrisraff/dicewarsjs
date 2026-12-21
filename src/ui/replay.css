@@ -261,3 +261,10 @@
     box-shadow: none;
   }
 }
+/* An SVG keeps a colour set on itself under forced colours, so the lilac icon
+   stayed faint on a light Canvas (#262). */
+@media (forced-colors: active) {
+  .replay-summary > .tt-icon {
+    color: inherit;
+  }
+}

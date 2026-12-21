@@ -197,3 +197,159 @@ describe('Selected and current states under forced colours (#247)', () => {
     }
   });
 });
+
+/** A forced-colors rule later in `sheet` that lists every selector of `rule`. */
+function laterCounterparts(sheet, rule) {
+  const wanted = splitTop(rule.selectors, /,/).map(normalize);
+  return forcedRules(sheet).filter(
+    forced =>
+      forced.index > rule.index && wanted.every(selector => forced.selectors.includes(selector))
+  );
+}
+
+function authorRules(sheet) {
+  return rules(sheet)
+    .map((rule, index) => ({ ...rule, index }))
+    .filter(rule => !isForced(rule.media));
+}
+
+const declarations = (body, property) =>
+  body
+    .split(';')
+    .map(declaration => declaration.trim())
+    .filter(declaration => new RegExp(`^${property}\\s*:`).test(declaration))
+    .map(declaration => declaration.replace(/^[^:]+:\s*/, ''));
+
+const SYSTEM_COLOR =
+  /\b(?:Canvas|CanvasText|ButtonFace|ButtonText|ButtonBorder|Highlight|HighlightText|GrayText|LinkText)\b/;
+
+const describeRule = (sheet, rule) => `${sheet} ${normalize(rule.selectors)}`;
+
+describe('The table surface under forced colours (#262)', () => {
+  // Chromium keeps a background-image list that holds a url(), and drops gradients. The sea
+  // behind the board stayed dark, so icons in CanvasText vanished on it in a light palette, and
+  // panels filled with the --panel gradient turned see-through over the board.
+  const SURFACES = SHEETS.flatMap(sheet =>
+    authorRules(sheet)
+      .filter(({ body }) =>
+        declarations(body, 'background(?:-image)?').some(value =>
+          /url\(|var\(--panel\)/.test(value)
+        )
+      )
+      .map(rule => ({ sheet, rule }))
+  );
+
+  it('finds the sea behind the board and the panels', () => {
+    const found = SURFACES.map(({ sheet, rule }) => describeRule(sheet, rule));
+    expect(found).toEqual(
+      expect.arrayContaining([
+        'tabletop.css #pixi-canvas.dw-in-play',
+        'tabletop.css .tt-card',
+        'tabletop.css .tt-sidebar',
+        'home.css .home-sheet',
+        'mapPreview.css .preview-card',
+      ])
+    );
+  });
+
+  it.each([
+    ['hubs.css', '.hub-shell'],
+    ['tabletop.css', '.tt-dock'],
+  ])('%s %s is a surface too', (sheet, selector) => {
+    expect(authorRules(sheet).some(rule => normalize(rule.selectors) === selector)).toBe(true);
+  });
+
+  const EXTRA = [
+    ['hubs.css', '.hub-shell'],
+    ['tabletop.css', '.tt-dock'],
+  ].map(([sheet, selector]) => ({
+    sheet,
+    rule: authorRules(sheet).find(rule => normalize(rule.selectors) === selector),
+  }));
+
+  it('puts every surface on Canvas, with no image', () => {
+    const missing = [...SURFACES, ...EXTRA]
+      .filter(
+        ({ sheet, rule }) =>
+          !laterCounterparts(sheet, rule).some(({ body }) =>
+            declarations(body, 'background').some(value => value === 'Canvas')
+          )
+      )
+      .map(({ sheet, rule }) => describeRule(sheet, rule));
+    expect(missing).toEqual([]);
+  });
+
+  it('outlines a borderless button whose fill is its only shape', () => {
+    // Forced colours replace the fill, so `Run arena`, `Play` and the setting options read as
+    // plain text unless they get a system-colour border.
+    const filled = SHEETS.flatMap(sheet =>
+      authorRules(sheet)
+        .filter(
+          ({ body }) =>
+            declarations(body, 'border').some(value => /^(?:0|none)$/.test(value)) &&
+            declarations(body, 'background').some(value => !/^(?:transparent|none)$/.test(value))
+        )
+        .map(rule => ({ sheet, rule }))
+    );
+    expect(filled.map(({ sheet, rule }) => describeRule(sheet, rule))).toEqual(
+      expect.arrayContaining([
+        'tabletop.css .dw-table .tt-gold, .dw-preview .tt-gold, .tt-button.tt-gold, .dw-home .home-primary',
+        'dialogs.css .dw-set-opt',
+      ])
+    );
+    const missing = filled
+      .filter(
+        ({ sheet, rule }) =>
+          !laterCounterparts(sheet, rule).some(({ body }) =>
+            declarations(body, 'border').some(
+              value => /\bsolid\b/.test(value) && SYSTEM_COLOR.test(value)
+            )
+          )
+      )
+      .map(({ sheet, rule }) => describeRule(sheet, rule));
+    expect(missing).toEqual([]);
+  });
+
+  it('lets a coloured icon follow the forced text colour', () => {
+    // An SVG keeps a colour set on itself (preserve-parent-color), so a gold or lilac icon stayed
+    // faint on a light Canvas. Each needs a later forced rule that inherits or picks a system colour.
+    const icons = SHEETS.flatMap(sheet =>
+      authorRules(sheet)
+        .filter(({ body }) => declarations(body, 'color').length > 0)
+        .flatMap(rule =>
+          splitTop(rule.selectors, /,/)
+            .filter(selector =>
+              /(?:\.tt-icon|(?:^|\s)svg)(?::[\w-]+(?:\([^)]*\))?)*$/.test(selector)
+            )
+            .map(selector => ({ sheet, rule: { ...rule, selectors: selector } }))
+        )
+    );
+    expect(icons.map(({ sheet, rule }) => describeRule(sheet, rule))).toEqual(
+      expect.arrayContaining([
+        'tabletop.css .tt-status > .tt-icon',
+        'tabletop.css .tt-group .tt-icon:first-child',
+        'replay.css .replay-summary > .tt-icon',
+        'results.css .dw-report svg',
+      ])
+    );
+    const missing = icons
+      .filter(
+        ({ sheet, rule }) =>
+          !laterCounterparts(sheet, rule).some(({ body }) =>
+            declarations(body, 'color').some(
+              value => value === 'inherit' || SYSTEM_COLOR.test(value)
+            )
+          )
+      )
+      .map(({ sheet, rule }) => describeRule(sheet, rule));
+    expect(missing).toEqual([]);
+  });
+
+  it('keeps the rules art accent on system colours', () => {
+    const fig = forcedRules('dialogs.css').find(({ selectors }) =>
+      selectors.includes('.dw-rules-fig')
+    );
+    expect(fig?.body).toMatch(/--lilac:\s*Highlight\b/);
+    expect(fig?.body).toMatch(/--ui-table-base:\s*HighlightText\b/);
+  });
+});

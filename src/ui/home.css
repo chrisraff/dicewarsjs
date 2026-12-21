@@ -800,3 +800,11 @@
     box-shadow: none;
   }
 }
+/* Forced colours drop the gradient panel fill, which left these see-through over
+   the art and, for the sheet, over the board behind a replay (#262). */
+@media (forced-colors: active) {
+  .home-options,
+  .home-sheet {
+    background: Canvas;
+  }
+}

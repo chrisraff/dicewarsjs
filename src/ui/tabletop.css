@@ -1309,3 +1309,43 @@
     outline-offset: -2px;
   }
 }
+/*
+ * Chromium keeps a `background-image` list under forced colours when it holds a
+ * url(), so the sea artwork behind the board stayed dark while icons took the
+ * system text colour: black on near-black in a light palette (#262). The page
+ * colour replaces it, so text, icons and borders all sit on Canvas.
+ */
+@media (forced-colors: active) {
+  #pixi-canvas.dw-in-play {
+    background: Canvas;
+  }
+  /* Their gradient fills are dropped, which left them see-through over the board. */
+  .tt-card,
+  .tt-sidebar,
+  .tt-dock,
+  .tt-stats {
+    background: Canvas;
+  }
+  /* An SVG keeps a colour set on itself (Chromium's preserve-parent-color), so
+     these gold and lilac accents stayed faint on a light Canvas. */
+  .tt-group .tt-icon:first-child,
+  .tt-group .tt-icon:last-child,
+  .tt-fighters .tt-icon,
+  .tt-impact strong + .tt-icon,
+  .tt-status > .tt-icon {
+    color: inherit;
+  }
+  /* The win-chance bar is two inline seat colours. Forced colours turned both into
+     Canvas, so keep them, like the dice beside it, and outline the bar. */
+  .tt-meter {
+    forced-color-adjust: none;
+    border: 1px solid CanvasText;
+  }
+  /* The gold fill is the only thing that shapes these buttons. */
+  .dw-table .tt-gold,
+  .dw-preview .tt-gold,
+  .tt-button.tt-gold,
+  .dw-home .home-primary {
+    border: 2px solid ButtonText;
+  }
+}

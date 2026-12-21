@@ -120,3 +120,10 @@
 .home-daily .dw-daily-board li span:first-child {
   color: var(--gold);
 }
+/* An SVG keeps a colour set on itself under forced colours, so the lilac
+   chevron stayed faint on a light Canvas (#262). */
+@media (forced-colors: active) {
+  .home-daily .daily-label > .tt-icon {
+    color: inherit;
+  }
+}

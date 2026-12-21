@@ -228,3 +228,10 @@
     text-align: center;
   }
 }
+/* An SVG keeps a colour set on itself under forced colours, so the lilac chart
+   stayed faint on a light Canvas (#262). */
+@media (forced-colors: active) {
+  .dw-report svg {
+    color: inherit;
+  }
+}

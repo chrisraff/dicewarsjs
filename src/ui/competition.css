@@ -387,3 +387,11 @@
     border-color: HighlightText;
   }
 }
+/* An SVG keeps a colour set on itself under forced colours, so these accents
+   stayed faint on a light Canvas (#262). Take the surrounding text colour. */
+@media (forced-colors: active) {
+  .bot-summary .tt-icon,
+  .match-results h2 .tt-icon {
+    color: inherit;
+  }
+}

@@ -294,3 +294,14 @@
     font-size: 1.25em;
   }
 }
+/* Forced colours on the Canvas surface (#262). */
+@media (forced-colors: active) {
+  /* The gradient panel fill is dropped, which left the card see-through. */
+  .preview-card {
+    background: Canvas;
+  }
+  /* An SVG keeps a colour set on itself, so the lilac icon was faint on light Canvas. */
+  .preview-new .tt-icon {
+    color: inherit;
+  }
+}

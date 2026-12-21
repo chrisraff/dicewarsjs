@@ -317,3 +317,17 @@
     box-shadow: none;
   }
 }
+/* Forced colours on the light or dark Canvas surface (#262). */
+@media (forced-colors: active) {
+  /* A borderless option read as plain text next to its Highlight sibling. */
+  .dw-set-opt {
+    border: 1px solid ButtonText;
+  }
+  /* The rules art paints "yours" with `var(--lilac)`, and an SVG keeps its author
+     colours, so lilac on a light Canvas all but vanished. Point the accent at
+     Highlight, and the number drawn on it at HighlightText. */
+  .dw-rules-fig {
+    --lilac: Highlight;
+    --ui-table-base: HighlightText;
+  }
+}
