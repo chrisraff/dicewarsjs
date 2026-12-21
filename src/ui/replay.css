@@ -232,3 +232,17 @@
     grid-column: 4;
   }
 }
+/*
+ * Forced colours drop the fill and inset ring that mark the current speed (#247).
+ * `forced-color-adjust: none` stops the browser painting a Canvas backplate
+ * behind the label, which would hide HighlightText on Highlight.
+ */
+@media (forced-colors: active) {
+  .replay-speed [aria-pressed='true'] {
+    forced-color-adjust: none;
+    background: Highlight;
+    color: HighlightText;
+    border-color: Highlight;
+    box-shadow: none;
+  }
+}

@@ -336,3 +336,21 @@
     font-size: 0.85em;
   }
 }
+/*
+ * Forced colours drop the fills and shadows that mark picked bots and options (#247).
+ * `forced-color-adjust: none` stops the browser painting a Canvas backplate
+ * behind the label, which would hide HighlightText on Highlight.
+ */
+@media (forced-colors: active) {
+  .bot-entry[aria-pressed='true'],
+  .bot-choices button[aria-pressed='true'] {
+    forced-color-adjust: none;
+    background: Highlight;
+    color: HighlightText;
+    border-color: Highlight;
+    box-shadow: none;
+  }
+  .bot-entry[aria-pressed='true'] .bot-check {
+    border-color: HighlightText;
+  }
+}

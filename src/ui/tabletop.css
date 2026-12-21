@@ -1285,3 +1285,27 @@
     letter-spacing: 0;
   }
 }
+/*
+ * Forced colours drop the fills and shadows that mark the pressed group and the
+ * current player (#247). The roster row is a span, never focused, so its outline
+ * cannot hide a focus ring. `forced-color-adjust: none` stops the browser painting
+ * a Canvas backplate behind the label, which would hide HighlightText on Highlight.
+ */
+@media (forced-colors: active) {
+  .dw-table .tt-group[aria-pressed='true'] {
+    forced-color-adjust: none;
+    background: Highlight;
+    color: HighlightText;
+    border-color: Highlight;
+    box-shadow: none;
+  }
+  .dw-table .tt-group[aria-pressed='true'] :is(.tt-icon, .tt-label) {
+    color: HighlightText;
+  }
+  .tt-player[aria-current],
+  .tt-roster .tt-player[aria-current],
+  .dw-table:is([data-light], [data-wong]) .tt-roster .tt-player[aria-current] {
+    outline: 2px solid Highlight;
+    outline-offset: -2px;
+  }
+}

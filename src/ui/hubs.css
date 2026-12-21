@@ -213,3 +213,20 @@
     font-size: 2em;
   }
 }
+/*
+ * Forced colours draw every tab's border alike, so fill the current one (#247).
+ * `forced-color-adjust: none` stops the browser painting a Canvas backplate
+ * behind the label, which would hide HighlightText on Highlight.
+ */
+@media (forced-colors: active) {
+  .dw-tab[aria-current] {
+    forced-color-adjust: none;
+    background: Highlight;
+    color: HighlightText;
+    border-color: Highlight;
+    box-shadow: none;
+  }
+  .dw-tab[aria-current] .tt-icon {
+    color: HighlightText;
+  }
+}
