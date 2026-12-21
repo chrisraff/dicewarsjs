@@ -42,14 +42,15 @@
   max-height: min(16cqh, 8rem);
   overflow-y: auto;
 }
-/* Keep the warning readable over every board in both themes (#220). */
+/* Keep the warning readable over every board in both themes (#220). It wears
+   the card hairline, not an accent side stripe (#224). */
 .preview-warnings > div {
   font-size: clamp(13px, 0.94em, 17px);
   color: var(--ui-text);
   background: var(--ui-overlay-bg);
   padding: 0.34em 0.65em;
+  border: 1px solid var(--ui-table-rim);
   border-radius: 0.6em;
-  border-left: 3px solid var(--ui-accent);
   max-width: 100%;
   overflow-wrap: anywhere;
 }

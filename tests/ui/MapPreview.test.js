@@ -330,6 +330,13 @@ describe('MapPreview — bot-load warning legibility (#220)', () => {
     expect(css).toMatch(/\.preview-warnings > div\s*\{[^}]*color: var\(--ui-text\)/);
   });
 
+  it('outlines the warning like the other cards instead of with an accent side stripe (#224)', () => {
+    expect(css).toMatch(
+      /\.preview-warnings > div\s*\{[^}]*border: 1px solid var\(--ui-table-rim\)/
+    );
+    expect(css).not.toMatch(/\.preview-warnings > div\s*\{[^}]*border-left/);
+  });
+
   it.each(['dark', 'light'])('reads at 4.5:1 on the %s theme', name => {
     const theme = THEMES[name];
     // The overlay is translucent, so flatten it over the page to get the
